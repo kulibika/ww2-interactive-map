@@ -5,7 +5,8 @@
       MONTHS: root.WW2_TIMELINE.MONTHS,
       FACTION_META: root.WW2_TIMELINE.FACTION_META,
       BATTLES: root.WW2_BATTLES.BATTLES,
-      TACTICAL_BATTLES: root.WW2_TACTICAL.TACTICAL_BATTLES
+      TACTICAL_BATTLES: root.WW2_TACTICAL.TACTICAL_BATTLES,
+      loadTacticalBattle: root.WW2_TACTICAL.loadTacticalBattle
     });
 
     var reliefStatusBadge = document.getElementById('relief-status-dot');

@@ -8,6 +8,7 @@ const citiesData = require('../data/cities.js');
 const timeline = require('../data/timeline_events.js');
 const battlesData = require('../data/battles.js');
 const tacticalData = require('../data/tactical_battles.js');
+const forcesBalance = require('../data/forces_balance.js');
 const tacticalEngineMod = require('../src/tactical_engine.js');
 
 test('index.html uses local scripts only and contains no fetch() calls', () => {
@@ -18,6 +19,20 @@ test('index.html uses local scripts only and contains no fetch() calls', () => {
   for (const f of appFiles) {
     const code = fs.readFileSync(path.join(__dirname, '..', 'src', f), 'utf8');
     assert.ok(!/\bfetch\s*\(/.test(code), `${f} must not call fetch()`);
+  }
+  const dataFiles = ['tactical_battles.js', 'forces_balance.js'];
+  for (const df of dataFiles) {
+    const code = fs.readFileSync(path.join(__dirname, '..', 'data', df), 'utf8');
+    assert.ok(!/\bfetch\s*\(/.test(code), `data/${df} must not call fetch()`);
+  }
+  const manifest = tacticalData.TACTICAL_MANIFEST;
+  assert.deepEqual(Object.keys(manifest).sort(), ['berlin', 'kursk', 'midway', 'moscow', 'normandy', 'stalingrad']);
+  for (const [id, relPath] of Object.entries(manifest)) {
+    const full = path.join(__dirname, '..', relPath);
+    assert.ok(fs.existsSync(full), `missing split tactical script for ${id}: ${relPath}`);
+    const code = fs.readFileSync(full, 'utf8');
+    assert.ok(!/\bfetch\s*\(/.test(code), `${relPath} must not call fetch()`);
+    assert.ok(code.includes('TACTICAL_BATTLES[BATTLE.id]'), `${relPath} must register itself onto WW2_TACTICAL.TACTICAL_BATTLES`);
   }
 });
 
@@ -432,4 +447,48 @@ test('ALL 24 tactical phases place every unit strictly on its own side of the fr
   const nm = tacMap.normandy;
   assert.equal(sideOfPoint(nm.phases[0], 49.633, -1.622), 'axis', 'Normandy P1: Cherbourg must remain German on June 6');
   assert.equal(sideOfPoint(nm.phases[1], 49.633, -1.622), 'allies', 'Normandy P2: Cherbourg must be Allied by July');
+});
+
+test('FORCES_BALANCE computes conserved spherical land areas and valid military metrics for all 73 months', () => {
+  const byYm = {};
+  for (const m of timeline.MONTHS) {
+    const bal = forcesBalance.getMonthBalance(m, worldData);
+    assert.ok(bal, `missing balance for ${m.month}`);
+    byYm[m.month] = bal;
+
+    // Total mapped land area must be ~132.77M km² and strictly conserved across all buckets
+    assert.ok(bal.totalLandKm2 > 130_000_000 && bal.totalLandKm2 < 136_000_000,
+      `unexpected totalLandKm2 at ${m.month}: ${bal.totalLandKm2}`);
+    const bucketSum = bal.sides.allies.areaKm2 + bal.sides.ussr.areaKm2 + bal.sides.china.areaKm2 +
+      bal.sides.axis.areaKm2 + bal.vichyAreaKm2 + bal.neutralAreaKm2;
+    assert.ok(Math.abs(bucketSum - bal.totalLandKm2) <= 10,
+      `land area conservation violated at ${m.month}: sum=${bucketSum} vs total=${bal.totalLandKm2}`);
+
+    // All military metrics must be non-negative finite integers
+    for (const sk of ['allies', 'ussr', 'china', 'axis']) {
+      const s = bal.sides[sk];
+      assert.ok(Number.isFinite(s.areaKm2) && s.areaKm2 >= 0, `${m.month}/${sk} invalid areaKm2`);
+      assert.ok(Number.isFinite(s.troopsK) && s.troopsK >= 0, `${m.month}/${sk} invalid troopsK`);
+      assert.ok(Number.isFinite(s.tanks) && s.tanks >= 0, `${m.month}/${sk} invalid tanks`);
+      assert.ok(Number.isFinite(s.aircraft) && s.aircraft >= 0, `${m.month}/${sk} invalid aircraft`);
+      assert.ok(Number.isFinite(s.warships) && s.warships >= 0, `${m.month}/${sk} invalid warships`);
+      assert.ok(s.powersNote && s.powersNote.length >= 8, `${m.month}/${sk} missing powersNote`);
+    }
+
+    // USSR prewar flag flips cleanly on 1941-06
+    assert.equal(bal.ussrPrewar, m.month < '1941-06');
+    assert.equal(bal.coalition.includesUssr, m.month >= '1941-06');
+  }
+
+  // Key historical inflection checks
+  assert.ok(byYm['1940-07'].vichyAreaKm2 > 10_000_000, 'July 1940 must reflect Vichy territories');
+  assert.ok(byYm['1941-12'].sides.allies.troopsK > byYm['1941-11'].sides.allies.troopsK + 1500, 'US entry must boost Allied troops in Dec 1941');
+  assert.ok(byYm['1941-12'].sides.allies.aircraft > byYm['1941-11'].sides.allies.aircraft * 1.8, 'US entry must boost Allied aircraft in Dec 1941');
+  assert.ok(byYm['1942-11'].sides.axis.areaKm2 > 14_000_000, 'Nov 1942 Axis territorial peak > 14M km²');
+  assert.ok(byYm['1945-05'].sides.axis.troopsK < byYm['1945-04'].sides.axis.troopsK - 3500, 'German capitulation in May 1945 must slash Axis troops');
+  assert.equal(byYm['1945-09'].sides.axis.areaKm2, 0, 'Sept 1945 Axis controlled area must be 0');
+  assert.equal(byYm['1945-09'].sides.axis.troopsK, 0, 'Sept 1945 Axis troops must be 0');
+  assert.equal(byYm['1945-09'].sides.axis.tanks, 0, 'Sept 1945 Axis tanks must be 0');
+  assert.equal(byYm['1945-09'].sides.axis.aircraft, 0, 'Sept 1945 Axis aircraft must be 0');
+  assert.equal(byYm['1945-09'].sides.axis.warships, 0, 'Sept 1945 Axis warships must be 0');
 });

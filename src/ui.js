@@ -168,6 +168,9 @@
 
     var elSidebar = document.getElementById('sidebar-panel');
     var elSidebarBody = document.getElementById('sidebar-body');
+    var elSidebarTabs = document.getElementById('sidebar-tabs');
+    var elSidebarTabBtns = document.querySelectorAll('[data-sidebar-tab]');
+    var elSidebarTacTitle = document.getElementById('sidebar-tac-title');
     var elSidebarToggle = document.getElementById('btn-toggle-sidebar');
 
     var elTheaterCluster = document.getElementById('hud-theater-cluster');
@@ -374,11 +377,22 @@
 
     function renderSearchDropdown() {
       var q = store.state.searchQuery;
-      var matches = store.searchAllBattles(q).slice(0, 14);
+      var qNorm = String(q || '').trim().toLowerCase();
       if (!q && document.activeElement !== elSearchInput) {
         elSearchResults.classList.add('is-hidden');
         return;
       }
+      if (qNorm === 'автор') {
+        elSearchResults.innerHTML =
+          '<div class="search-author-card" data-search-author="1">' +
+            '<div class="search-author-kicker">Автор проекта</div>' +
+            '<div class="search-author-name">Малахов Никита Андреевич</div>' +
+            '<div class="search-author-meta">10А 2026</div>' +
+          '</div>';
+        elSearchResults.classList.remove('is-hidden');
+        return;
+      }
+      var matches = store.searchAllBattles(q).slice(0, 14);
       if (!matches.length) {
         elSearchResults.innerHTML = '<div class="search-empty">Сражения не найдены</div>';
       } else {
@@ -414,8 +428,9 @@
       html += '<h2 class="card-title">' + esc(b.title) + '</h2>';
 
       if (b.hasTactical && !isInTactical) {
-        html += '<button type="button" id="btn-enter-tactical" class="btn-tactical-enter" data-tactical-id="' + esc(b.tacticalId) + '">' +
-          '★ Открыть тактический режим (войска, удары, фазы)' +
+        var isLoadingTac = store.state.loadingTacticalId === b.tacticalId;
+        html += '<button type="button" id="btn-enter-tactical" class="btn-tactical-enter' + (isLoadingTac ? ' is-loading' : '') + '" data-tactical-id="' + esc(b.tacticalId) + '"' + (isLoadingTac ? ' disabled' : '') + '>' +
+          (isLoadingTac ? '⏳ Загрузка тактической карты...' : '★ Открыть тактический режим (войска, удары, фазы)') +
           '</button>';
       } else if (isInTactical) {
         html += '<button type="button" id="btn-sidebar-exit-tac" class="btn-secondary-full">' +
@@ -491,6 +506,235 @@
     function clearTacticalMapHover() {
       if (mapEngine && mapEngine.setTacticalHoverArrow) mapEngine.setTacticalHoverArrow(null);
       if (mapEngine && mapEngine.setTacticalHoverUnit) mapEngine.setTacticalHoverUnit(null);
+    }
+
+    function formatIntRu(n) {
+      var val = Math.round(Number(n) || 0);
+      return String(val).replace(/\B(?=(\d{3})+(?!\d))/g, '\u00A0');
+    }
+
+    function formatTroopsRu(troopsK) {
+      var k = Math.round(Number(troopsK) || 0);
+      if (k <= 0) return '0';
+      if (k >= 1000) return (k / 1000).toFixed(1).replace('.', ',') + '\u00A0млн';
+      return formatIntRu(k) + '\u00A0тыс.';
+    }
+
+    function formatAreaRu(km2) {
+      var a = Number(km2) || 0;
+      if (a <= 0) return '0';
+      return (a / 1e6).toFixed(1).replace('.', ',') + '\u00A0млн\u00A0км²';
+    }
+
+    function formatPctRu(pct) {
+      var p = Number(pct) || 0;
+      if (p <= 0) return '0%';
+      if (p >= 9.95) return Math.round(p) + '%';
+      return p.toFixed(1).replace('.', ',') + '%';
+    }
+
+    function renderStackedBarCard(title, subtitle, segments, totalVal, formatValFn, metricKey) {
+      var denom = totalVal > 0 ? totalVal : 1;
+      var barHtml = '<div class="balance-bar">';
+      var legHtml = '<div class="balance-bar-legend">';
+      for (var i = 0; i < segments.length; i++) {
+        var seg = segments[i];
+        if (!seg || seg.val <= 0) continue;
+        var pct = (seg.val / denom) * 100;
+        barHtml += '<div class="balance-bar-seg" style="width:' + pct.toFixed(2) + '%;background:' + seg.color + '" title="' +
+          esc(seg.label + ': ' + formatValFn(seg.val) + ' (' + formatPctRu(pct) + ')') + '"></div>';
+        legHtml += '<div class="balance-bar-leg-item">' +
+          '<span class="balance-dot" style="background:' + seg.color + '"></span>' +
+          '<span class="balance-leg-name">' + esc(seg.shortLabel) + '</span>' +
+          '<span class="balance-leg-val">' + esc(formatValFn(seg.val)) + '</span>' +
+          '</div>';
+      }
+      barHtml += '</div>';
+      legHtml += '</div>';
+      return '<div class="balance-metric-card" data-balance-metric="' + esc(metricKey) + '">' +
+        '<div class="balance-metric-head">' +
+          '<span class="balance-metric-title">' + esc(title) + '</span>' +
+          '<span class="balance-metric-sub">' + esc(subtitle) + '</span>' +
+        '</div>' +
+        barHtml +
+        legHtml +
+      '</div>';
+    }
+
+    function renderBalanceTabHTML(curMonth) {
+      var fb = root.WW2_FORCES_BALANCE;
+      if (!curMonth || !fb || !fb.getMonthBalance) {
+        return '<div class="card-section"><div class="empty-note">Данные о состоянии сторон недоступны.</div></div>';
+      }
+      var bal = fb.getMonthBalance(curMonth, root.WW2_WORLD_DATA);
+      if (!bal) return '';
+
+      var sAllies = bal.sides.allies;
+      var sUssr = bal.sides.ussr;
+      var sChina = bal.sides.china;
+      var sAxis = bal.sides.axis;
+      var co = bal.coalition;
+
+      var html = '<div class="card-section balance-section" data-balance-month="' + esc(bal.month) + '">' +
+        '<div class="card-badges">' +
+          '<span class="badge badge--dates">' + esc(bal.label) + '</span>' +
+          '<span class="badge badge--theater">' + esc(bal.phaseTag) + '</span>' +
+        '</div>' +
+        '<h2 class="card-title">Состояние сторон</h2>';
+
+      if (bal.ussrPrewar) {
+        html += '<div class="balance-prewar-note">До 22 июня 1941 г. СССР не входил в Антигитлеровскую коалицию и показан в графиках отдельной полосой.</div>';
+      }
+
+      // Headline Coalition vs Axis summary grid
+      html += '<div class="balance-summary-grid">' +
+        '<div class="balance-summary-card balance-summary-card--coalition">' +
+          '<div class="balance-sum-kicker">' + esc(co.label) + '</div>' +
+          '<div class="balance-sum-main">' + esc(formatTroopsRu(co.troopsK)) + ' <span>чел.</span></div>' +
+          '<div class="balance-sum-rows">' +
+            '<div><span>Территория:</span><strong>' + esc(formatAreaRu(co.areaKm2)) + ' (' + esc(formatPctRu(co.areaPct)) + ')</strong></div>' +
+            '<div><span>Танки и САУ:</span><strong>' + esc(formatIntRu(co.tanks)) + '</strong></div>' +
+            '<div><span>Самолёты:</span><strong>' + esc(formatIntRu(co.aircraft)) + '</strong></div>' +
+            '<div><span>Корабли и ПЛ:</span><strong>' + esc(formatIntRu(co.warships)) + '</strong></div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="balance-summary-card balance-summary-card--axis">' +
+          '<div class="balance-sum-kicker">Блок «Оси»</div>' +
+          '<div class="balance-sum-main">' + (sAxis.troopsK > 0 ? esc(formatTroopsRu(sAxis.troopsK)) + ' <span>чел.</span>' : '0 <span>капитуляция</span>') + '</div>' +
+          '<div class="balance-sum-rows">' +
+            '<div><span>Территория:</span><strong>' + esc(formatAreaRu(sAxis.areaKm2)) + ' (' + esc(formatPctRu(sAxis.areaPct)) + ')</strong></div>' +
+            '<div><span>Танки и САУ:</span><strong>' + esc(formatIntRu(sAxis.tanks)) + '</strong></div>' +
+            '<div><span>Самолёты:</span><strong>' + esc(formatIntRu(sAxis.aircraft)) + '</strong></div>' +
+            '<div><span>Корабли и ПЛ:</span><strong>' + esc(formatIntRu(sAxis.warships)) + '</strong></div>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+
+      // 5 Stacked Ratio Bars (Area + Troops + Tanks + Aircraft + Warships)
+      var areaSegs = [
+        { label: sAllies.label, shortLabel: sAllies.shortLabel, val: sAllies.areaKm2, color: sAllies.color },
+        { label: sUssr.label, shortLabel: sUssr.shortLabel, val: sUssr.areaKm2, color: sUssr.color },
+        { label: sChina.label, shortLabel: sChina.shortLabel, val: sChina.areaKm2, color: sChina.color },
+        { label: sAxis.label, shortLabel: 'Ось', val: sAxis.areaKm2, color: '#d97706' }
+      ];
+      if (bal.vichyAreaKm2 > 0) {
+        areaSegs.push({ label: 'Режим Виши', shortLabel: 'Виши', val: bal.vichyAreaKm2, color: '#735970' });
+      }
+      if (bal.neutralAreaKm2 > 0) {
+        areaSegs.push({ label: 'Нейтральные', shortLabel: 'Нейтр.', val: bal.neutralAreaKm2, color: '#8a826c' });
+      }
+      html += renderStackedBarCard(
+        'Площадь территорий',
+        'Суша карты: ' + formatAreaRu(bal.totalLandKm2),
+        areaSegs,
+        bal.totalLandKm2,
+        formatAreaRu,
+        'area'
+      );
+
+      var totTroops = sAllies.troopsK + sUssr.troopsK + sChina.troopsK + sAxis.troopsK;
+      html += renderStackedBarCard(
+        'Численность войск',
+        'Всего: ' + formatTroopsRu(totTroops) + ' чел.',
+        [
+          { label: sAllies.label, shortLabel: sAllies.shortLabel, val: sAllies.troopsK, color: sAllies.color },
+          { label: sUssr.label, shortLabel: sUssr.shortLabel, val: sUssr.troopsK, color: sUssr.color },
+          { label: sChina.label, shortLabel: sChina.shortLabel, val: sChina.troopsK, color: sChina.color },
+          { label: sAxis.label, shortLabel: 'Ось', val: sAxis.troopsK, color: '#d97706' }
+        ],
+        totTroops,
+        formatTroopsRu,
+        'troops'
+      );
+
+      var totTanks = sAllies.tanks + sUssr.tanks + sChina.tanks + sAxis.tanks;
+      html += renderStackedBarCard(
+        'Танки и САУ',
+        'Всего: ' + formatIntRu(totTanks) + ' ед.',
+        [
+          { label: sAllies.label, shortLabel: sAllies.shortLabel, val: sAllies.tanks, color: sAllies.color },
+          { label: sUssr.label, shortLabel: sUssr.shortLabel, val: sUssr.tanks, color: sUssr.color },
+          { label: sChina.label, shortLabel: sChina.shortLabel, val: sChina.tanks, color: sChina.color },
+          { label: sAxis.label, shortLabel: 'Ось', val: sAxis.tanks, color: '#d97706' }
+        ],
+        totTanks,
+        formatIntRu,
+        'tanks'
+      );
+
+      var totAir = sAllies.aircraft + sUssr.aircraft + sChina.aircraft + sAxis.aircraft;
+      html += renderStackedBarCard(
+        'Боевые самолёты',
+        'Всего: ' + formatIntRu(totAir) + ' ед.',
+        [
+          { label: sAllies.label, shortLabel: sAllies.shortLabel, val: sAllies.aircraft, color: sAllies.color },
+          { label: sUssr.label, shortLabel: sUssr.shortLabel, val: sUssr.aircraft, color: sUssr.color },
+          { label: sChina.label, shortLabel: sChina.shortLabel, val: sChina.aircraft, color: sChina.color },
+          { label: sAxis.label, shortLabel: 'Ось', val: sAxis.aircraft, color: '#d97706' }
+        ],
+        totAir,
+        formatIntRu,
+        'aircraft'
+      );
+
+      var totShips = sAllies.warships + sUssr.warships + sChina.warships + sAxis.warships;
+      html += renderStackedBarCard(
+        'Крупные корабли и ПЛ',
+        'Всего: ' + formatIntRu(totShips) + ' ед.',
+        [
+          { label: sAllies.label, shortLabel: sAllies.shortLabel, val: sAllies.warships, color: sAllies.color },
+          { label: sUssr.label, shortLabel: sUssr.shortLabel, val: sUssr.warships, color: sUssr.color },
+          { label: sChina.label, shortLabel: sChina.shortLabel, val: sChina.warships, color: sChina.color },
+          { label: sAxis.label, shortLabel: 'Ось', val: sAxis.warships, color: '#d97706' }
+        ],
+        totShips,
+        formatIntRu,
+        'warships'
+      );
+
+      // Detailed breakdown cards per side
+      html += '<div class="tac-units-heading">Детализация по сторонам:</div><div class="balance-sides-list">';
+      var sideOrder = [sAllies, sUssr, sAxis, sChina];
+      for (var si = 0; si < sideOrder.length; si++) {
+        var sd = sideOrder[si];
+        html += '<div class="balance-side-card" style="border-left-color:' + sd.color + '" data-balance-side="' + esc(sd.id) + '">' +
+          '<div class="balance-side-head">' +
+            '<span class="balance-side-name">' + esc(sd.label) + '</span>' +
+            '<span class="balance-side-pct">' + esc(formatPctRu(sd.areaPct)) + ' суши</span>' +
+          '</div>' +
+          '<div class="balance-side-note">' + esc(sd.powersNote) + '</div>' +
+          '<div class="balance-side-stats">' +
+            '<div class="balance-stat"><span>Войска</span><strong>' + esc(formatTroopsRu(sd.troopsK)) + '</strong></div>' +
+            '<div class="balance-stat"><span>Площадь</span><strong>' + esc(formatAreaRu(sd.areaKm2)) + '</strong></div>' +
+            '<div class="balance-stat"><span>Танки/САУ</span><strong>' + esc(formatIntRu(sd.tanks)) + '</strong></div>' +
+            '<div class="balance-stat"><span>Самолёты</span><strong>' + esc(formatIntRu(sd.aircraft)) + '</strong></div>' +
+            '<div class="balance-stat"><span>Корабли/ПЛ</span><strong>' + esc(formatIntRu(sd.warships)) + '</strong></div>' +
+          '</div>' +
+        '</div>';
+      }
+      html += '</div>';
+
+      html += '<div class="balance-footnote">' +
+        'Нейтральные страны: ' + esc(formatAreaRu(bal.neutralAreaKm2)) + ' (' + esc(formatPctRu(bal.neutralAreaPct)) + ')' +
+        (bal.vichyAreaKm2 > 0 ? ' · Виши: ' + esc(formatAreaRu(bal.vichyAreaKm2)) + ' (' + esc(formatPctRu(bal.vichyAreaPct)) + ')' : '') +
+        '. Площадь рассчитана сферически по полигонам карты и зонам оккупации; численность войск и техники — оценка действующих вооружённых сил на месяц.' +
+      '</div>';
+
+      html += '</div>';
+      return html;
+    }
+
+    // GLOBAL MODE SIDEBAR
+    function renderGlobalSidebar(reason) {
+      var curMonth = store.getCurrentMonth();
+      if (store.state.sidebarTab === 'balance') {
+        elSidebarBody.innerHTML = renderBalanceTabHTML(curMonth);
+        if (reason === 'sidebarTab') {
+          elSidebarBody.scrollTop = 0;
+        }
+        return true;
+      }
+      return false;
     }
 
     function renderSidebar(reason) {
@@ -761,13 +1005,17 @@
       }
 
       // GLOBAL MODE SIDEBAR
+      if (renderGlobalSidebar(reason)) {
+        return;
+      }
+
       var selectedBattle = store.getSelectedBattle();
       if (selectedBattle) {
         elSidebarBody.innerHTML = renderBattleSummaryHTML(selectedBattle, false);
         var enterBtn = document.getElementById('btn-enter-tactical');
         if (enterBtn) {
           enterBtn.addEventListener('click', function () {
-            store.enterTactical(this.getAttribute('data-tactical-id'));
+            store.openTactical(this.getAttribute('data-tactical-id'));
           });
         }
         var backBtn = document.getElementById('btn-back-month-overview');
@@ -1033,10 +1281,23 @@
         elGlobalBar.classList.remove('is-hidden');
       }
 
-      // Highlight quick tactical jump pills if matching
+      // Highlight quick tactical jump pills if matching (or loading via lazy <script> injection)
       for (var q = 0; q < elTacQuickBtns.length; q++) {
         var tid = elTacQuickBtns[q].getAttribute('data-jump-tac');
         elTacQuickBtns[q].classList.toggle('is-active', store.state.activeTacticalId === tid);
+        elTacQuickBtns[q].classList.toggle('is-loading', store.state.loadingTacticalId === tid);
+      }
+
+      // Sidebar header tabs (global mode) vs static title (tactical mode)
+      if (elSidebarTabs && elSidebarTacTitle) {
+        elSidebarTabs.classList.toggle('is-hidden', isTac);
+        elSidebarTacTitle.classList.toggle('is-hidden', !isTac);
+      }
+      for (var stIdx = 0; stIdx < elSidebarTabBtns.length; stIdx++) {
+        var tabName = elSidebarTabBtns[stIdx].getAttribute('data-sidebar-tab');
+        var isTabActive = tabName === store.state.sidebarTab;
+        elSidebarTabBtns[stIdx].classList.toggle('is-active', isTabActive);
+        elSidebarTabBtns[stIdx].setAttribute('aria-selected', isTabActive ? 'true' : 'false');
       }
 
       renderLegend();
@@ -1102,6 +1363,13 @@
       });
     }
 
+    for (var sbi = 0; sbi < elSidebarTabBtns.length; sbi++) {
+      elSidebarTabBtns[sbi].addEventListener('click', function () {
+        var tab = this.getAttribute('data-sidebar-tab');
+        store.setSidebarTab(tab);
+      });
+    }
+
     elLayerRelief.addEventListener('click', function () { store.toggleLayer('relief'); });
     elLayerFronts.addEventListener('click', function () { store.toggleLayer('frontlines'); });
     elLayerRivers.addEventListener('click', function () { store.toggleLayer('rivers'); });
@@ -1137,7 +1405,7 @@
     for (var qb = 0; qb < elTacQuickBtns.length; qb++) {
       elTacQuickBtns[qb].addEventListener('click', function () {
         var tid = this.getAttribute('data-jump-tac');
-        store.enterTactical(tid);
+        store.openTactical(tid);
       });
     }
 
@@ -1169,7 +1437,7 @@
     store.subscribe(function (_state, reason) {
       var sidebarJustOpened = false;
       if (reason === 'selectBattle' || reason === 'jumpToBattle' || reason === 'selectRegion' ||
-          reason === 'enterTactical' ||
+          reason === 'enterTactical' || reason === 'sidebarTab' ||
           (reason === 'selectUnit' && store.state.selectedUnitId) ||
           (reason === 'selectArrow' && store.state.selectedArrowIndex !== null)) {
         if (elSidebar.classList.contains('is-collapsed')) {

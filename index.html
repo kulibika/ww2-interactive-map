@@ -71,7 +71,11 @@
     <!-- Right Info Sidebar -->
     <aside id="sidebar-panel" class="sidebar-panel">
       <div class="sidebar-header">
-        <span class="sidebar-header-title">Оперативная сводка</span>
+        <div id="sidebar-tabs" class="sidebar-tabs" role="tablist" aria-label="Разделы боковой панели">
+          <button type="button" class="sidebar-tab-btn is-active" role="tab" aria-selected="true" data-sidebar-tab="overview">Сводка</button>
+          <button type="button" class="sidebar-tab-btn" role="tab" aria-selected="false" data-sidebar-tab="balance">Состояние сторон</button>
+        </div>
+        <span id="sidebar-tac-title" class="sidebar-header-title is-hidden">Оперативная сводка</span>
       </div>
       <div id="sidebar-body" class="sidebar-body"></div>
     </aside>
@@ -114,6 +118,7 @@
   <script defer src="data/world_1939.js"></script>
   <script defer src="data/cities.js"></script>
   <script defer src="data/timeline_events.js"></script>
+  <script defer src="data/forces_balance.js"></script>
   <script defer src="data/battles.js"></script>
   <script defer src="data/tactical_battles.js"></script>
   <script defer src="src/state.js"></script>

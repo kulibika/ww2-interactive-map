@@ -170,3 +170,87 @@ test('store manages tactical readability state: prev phase, arrow selection, sid
   assert.equal(store.state.tacticalSideFilter, 'all');
   assert.equal(store.state.selectedArrowIndex, null);
 });
+
+test('store manages sidebarTab switching and auto-returns to overview on map selections', () => {
+  const store = makeStore();
+  assert.equal(store.state.sidebarTab, 'overview');
+
+  const reasons = [];
+  store.subscribe((_st, reason) => reasons.push(reason));
+
+  store.setSidebarTab('balance');
+  assert.equal(store.state.sidebarTab, 'balance');
+  assert.deepEqual(reasons, ['sidebarTab']);
+
+  // Changing month stays on balance tab so user can watch forces evolve live
+  store.setMonthByStr('1942-11');
+  assert.equal(store.state.sidebarTab, 'balance');
+
+  // Selecting a battle, region, or entering tactical returns to overview
+  store.selectBattle('stalingrad_1942');
+  assert.equal(store.state.sidebarTab, 'overview');
+
+  store.setSidebarTab('balance');
+  store.selectRegion('ussr');
+  assert.equal(store.state.sidebarTab, 'overview');
+
+  store.setSidebarTab('balance');
+  store.enterTactical('stalingrad');
+  assert.equal(store.state.sidebarTab, 'overview');
+});
+
+test('store openTactical supports async lazy loading, caching, stale-click guard, and error recovery', async () => {
+  const loadedMap = {};
+  const resolvers = {};
+  let loadCalls = 0;
+
+  const store = createStore({
+    MONTHS: timeline.MONTHS,
+    FACTION_META: timeline.FACTION_META,
+    BATTLES: battlesData.BATTLES,
+    TACTICAL_BATTLES: loadedMap,
+    loadTacticalBattle: (id) => {
+      loadCalls++;
+      if (id === 'broken') return Promise.reject(new Error('network/file missing'));
+      return new Promise((resolve) => {
+        resolvers[id] = () => resolve(tacticalData.TACTICAL_BATTLES[id]);
+      });
+    }
+  });
+
+  const events = [];
+  store.subscribe((st, reason) => events.push(`${reason}:${st.loadingTacticalId || '-'}:${st.activeTacticalId || '-'}`));
+
+  // Start loading moscow, then click kursk before moscow resolves -> stale moscow must be ignored!
+  const pMoscow = store.openTactical('moscow');
+  assert.equal(store.state.loadingTacticalId, 'moscow');
+  const pKursk = store.openTactical('kursk');
+  assert.equal(store.state.loadingTacticalId, 'kursk');
+
+  resolvers.moscow();
+  const resMoscow = await pMoscow;
+  assert.equal(resMoscow, false, 'stale moscow load must not hijack mode');
+  assert.equal(store.state.mode, 'global');
+
+  resolvers.kursk();
+  const resKursk = await pKursk;
+  assert.equal(resKursk, true);
+  assert.equal(store.state.mode, 'tactical');
+  assert.equal(store.state.activeTacticalId, 'kursk');
+  assert.equal(store.state.loadingTacticalId, null);
+  assert.equal(loadCalls, 2);
+
+  // Re-opening cached moscow enters immediately without re-invoking loader
+  const resMoscowCached = await store.openTactical('moscow');
+  assert.equal(resMoscowCached, true);
+  assert.equal(store.state.activeTacticalId, 'moscow');
+  assert.equal(loadCalls, 2, 'cached tactical battle must not trigger second load');
+
+  // Error handling clears loadingTacticalId cleanly
+  store.exitTactical();
+  const resBroken = await store.openTactical('broken');
+  assert.equal(resBroken, false);
+  assert.equal(store.state.loadingTacticalId, null);
+  assert.equal(store.state.mode, 'global');
+  assert.ok(events.some((e) => e.startsWith('tacticalLoadError:')));
+});

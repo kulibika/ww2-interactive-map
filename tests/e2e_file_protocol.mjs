@@ -63,6 +63,14 @@ async function run() {
 
     assert.equal(badRequests.length, 0, `Unexpected local JSON/GeoJSON fetch requests: ${badRequests.join(', ')}`);
 
+    // 0. Verify lazy tactical loading starts with ZERO tactical battle scripts injected
+    const lazyInitCheck = await page.evaluate(() => ({
+      loadedKeys: Object.keys(window.WW2_TACTICAL.TACTICAL_BATTLES),
+      scriptTags: document.querySelectorAll('script[data-tactical-script]').length
+    }));
+    assert.deepEqual(lazyInitCheck, { loadedKeys: [], scriptTags: 0 },
+      'Tactical battles must not be eagerly loaded on initial page load');
+
     // 1. Verify Sept 1939 initial render, non-military monthly events & offline relief status/attribution
     const initLabel = await page.textContent('#hud-month-label');
     assert.equal(initLabel.trim(), 'Сентябрь 1939');
@@ -116,6 +124,60 @@ async function run() {
     await page.waitForTimeout(150);
 
     await page.screenshot({ path: path.join(SHOT_DIR, '01_global_1939_09.png') });
+
+    // 1.1 Verify "Состояние сторон" sidebar tab (troops, live polygon area, equipment across months)
+    await page.locator('[data-sidebar-tab="balance"]').click();
+    await page.waitForTimeout(150);
+    const balSep39 = await page.evaluate(() => ({
+      tabActive: document.querySelector('[data-sidebar-tab="balance"]').classList.contains('is-active'),
+      metrics: [...document.querySelectorAll('[data-balance-metric]')].map((el) => el.getAttribute('data-balance-metric')),
+      sides: [...document.querySelectorAll('[data-balance-side]')].map((el) => el.getAttribute('data-balance-side')),
+      hasPrewarNote: !!document.querySelector('.balance-prewar-note'),
+      text: document.getElementById('sidebar-body').textContent
+    }));
+    assert.equal(balSep39.tabActive, true, 'Balance tab button must be active');
+    assert.deepEqual(balSep39.metrics, ['area', 'troops', 'tanks', 'aircraft', 'warships'], 'All 5 metric bars must render');
+    assert.deepEqual(balSep39.sides, ['allies', 'ussr', 'axis', 'china'], 'All 4 side cards must render');
+    assert.equal(balSep39.hasPrewarNote, true, 'Sept 1939 must display pre-VI.1941 USSR separation note');
+    assert.ok(balSep39.text.includes('132,8') || balSep39.text.includes('132,7'), 'Balance tab must display live total map land area');
+
+    // Scrub to Nov 1942 while on Balance tab -> updates live without leaving tab
+    await page.evaluate(() => { window.__WW2_APP__.store.setMonthByStr('1942-11'); });
+    await page.waitForTimeout(150);
+    const balNov42 = await page.evaluate(() => ({
+      monthAttr: document.querySelector('.balance-section').getAttribute('data-balance-month'),
+      hasPrewarNote: !!document.querySelector('.balance-prewar-note'),
+      text: document.getElementById('sidebar-body').textContent
+    }));
+    assert.equal(balNov42.monthAttr, '1942-11');
+    assert.equal(balNov42.hasPrewarNote, false, 'Nov 1942 must include USSR in Anti-Hitler Coalition');
+    assert.ok(balNov42.text.includes('Антигитлеровская коалиция') && balNov42.text.includes('14,6'),
+      'Nov 1942 balance must show Anti-Hitler Coalition & Axis 14.6M km² peak');
+    await page.screenshot({ path: path.join(SHOT_DIR, '01c_balance_1942_11.png') });
+
+    // Scrub to Sept 1945 -> Axis capitulation (0 forces/area)
+    await page.evaluate(() => { window.__WW2_APP__.store.setMonthByStr('1945-09'); });
+    await page.waitForTimeout(150);
+    const balSep45Text = await page.textContent('#sidebar-body');
+    assert.ok(balSep45Text.includes('капитуляция'), 'Sept 1945 balance must show Axis capitulation');
+    await page.screenshot({ path: path.join(SHOT_DIR, '01d_balance_1945_09.png') });
+
+    // Selecting a region while on Balance tab auto-switches back to Overview tab
+    await page.evaluate(() => { window.__WW2_APP__.store.selectRegion('ussr'); });
+    await page.waitForTimeout(120);
+    assert.equal(
+      await page.locator('[data-sidebar-tab="overview"]').evaluate((el) => el.classList.contains('is-active')),
+      true,
+      'Selecting a region must return sidebar to Overview tab'
+    );
+
+    // Reset back to Sept 1939 Europe view for subsequent checks
+    await page.evaluate(() => {
+      window.__WW2_APP__.store.clearSelection();
+      window.__WW2_APP__.store.setMonthIndex(0);
+      window.__WW2_APP__.mapEngine.map.setView([34, 22], 3, { animate: false });
+    });
+    await page.waitForTimeout(150);
 
     // 1a. Verify NO global frontlines exist, focus outline is suppressed when clicking Poland, and always-visible cities render cleanly without label overlap
     const frontlineCountSep39 = await page.locator('.ww2-frontline').count();
@@ -284,9 +346,16 @@ async function run() {
 
     await page.screenshot({ path: path.join(SHOT_DIR, '02_global_1942_11_stalingrad_card.png') });
 
-    // 3. Enter Stalingrad tactical mode via the Battle Card button
+    // 3. Enter Stalingrad tactical mode via the Battle Card button (lazy-loads ONLY stalingrad.js)
     await page.locator('#btn-enter-tactical').click();
-    await page.waitForTimeout(1300); // allow flyTo animation
+    await page.waitForTimeout(1300); // allow lazy script load + flyTo animation
+
+    const lazyAfterStal = await page.evaluate(() => ({
+      loadedKeys: Object.keys(window.WW2_TACTICAL.TACTICAL_BATTLES).sort(),
+      scripts: [...document.querySelectorAll('script[data-tactical-script]')].map((s) => s.getAttribute('data-tactical-script'))
+    }));
+    assert.deepEqual(lazyAfterStal, { loadedKeys: ['stalingrad'], scripts: ['stalingrad'] },
+      'Opening Stalingrad must lazy-load ONLY data/tactical/stalingrad.js');
 
     assert.ok(!(await page.locator('#tactical-timeline-bar').evaluate((el) => el.classList.contains('is-hidden'))), 'Tactical timeline bar should be visible');
     assert.ok(await page.locator('#global-timeline-bar').evaluate((el) => el.classList.contains('is-hidden')), 'Global timeline bar should be hidden');
@@ -550,8 +619,17 @@ async function run() {
       const m = window.__WW2_APP__.mapEngine.map;
       const sb = document.getElementById('sidebar-panel').getBoundingClientRect();
       const pt = m.latLngToContainerPoint([52.516, 13.382]);
-      return { x: pt.x, sbLeft: sb.left, zoom: m.getZoom() };
+      return {
+        x: pt.x,
+        sbLeft: sb.left,
+        zoom: m.getZoom(),
+        loadedKeys: Object.keys(window.WW2_TACTICAL.TACTICAL_BATTLES).sort(),
+        scriptCount: document.querySelectorAll('script[data-tactical-script]').length
+      };
     });
+    assert.deepEqual(berlinProj.loadedKeys, ['berlin', 'kursk', 'midway', 'moscow', 'normandy', 'stalingrad'],
+      'All 6 tactical battles must be cached after visiting them');
+    assert.equal(berlinProj.scriptCount, 6, 'Each tactical script must be injected at most once (zero duplicate <script> tags)');
     assert.ok(berlinProj.zoom === 12 && berlinProj.x < berlinProj.sbLeft, 'Berlin phase 4 must zoom into city center unobstructed');
     await page.screenshot({ path: path.join(SHOT_DIR, '05_tactical_berlin.png') });
 
@@ -559,6 +637,42 @@ async function run() {
     await page.keyboard.press('Escape');
     await page.waitForTimeout(1100);
     assert.ok(!(await page.locator('#global-timeline-bar').evaluate((el) => el.classList.contains('is-hidden'))), 'Global bar must return after Escape');
+
+    // 6.0 Regression: hovering USSR in global mode must NOT leak stale country tooltip onto either side of tactical frontline
+    const ussrGlobalPt = await page.evaluate(() => {
+      const m = window.__WW2_APP__.mapEngine.map;
+      m.setView([55, 42], 3, { animate: false });
+      const pt = m.latLngToContainerPoint([57.0, 48.0]);
+      return { x: pt.x, y: pt.y };
+    });
+    await page.mouse.move(ussrGlobalPt.x, ussrGlobalPt.y);
+    await page.waitForTimeout(150);
+    const globalHoverTip = await page.evaluate(() => {
+      const tip = document.querySelector('.leaflet-tooltip.ww2-tooltip');
+      return tip ? tip.textContent.trim() : '';
+    });
+    assert.ok(globalHoverTip.includes('СССР'), `Expected global hover tooltip on USSR, got "${globalHoverTip}"`);
+
+    await page.locator('[data-jump-tac="moscow"]').click();
+    await page.waitForTimeout(1250);
+    const moscowSidePts = await page.evaluate(() => {
+      const m = window.__WW2_APP__.mapEngine.map;
+      return {
+        axisSide: m.latLngToContainerPoint([56.2, 32.4]),
+        ussrSide: m.latLngToContainerPoint([57.2, 37.8])
+      };
+    });
+    for (const [sideName, pt] of [['axisSide', moscowSidePts.axisSide], ['ussrSide', moscowSidePts.ussrSide]]) {
+      await page.mouse.move(pt.x, pt.y);
+      await page.waitForTimeout(150);
+      const leakedTip = await page.evaluate(() => {
+        const tips = [...document.querySelectorAll('.leaflet-tooltip.ww2-tooltip')];
+        return tips.map((t) => t.textContent.trim()).join(' | ');
+      });
+      assert.equal(leakedTip, '', `Stale global country tooltip leaked in tactical Moscow (${sideName}): "${leakedTip}"`);
+    }
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(1000);
 
     // 6a. Test entering tactical mode when sidebar was collapsed (flyTo must reserve reopened sidebar width)
     await page.locator('#btn-toggle-sidebar').click();
@@ -596,7 +710,18 @@ async function run() {
     assert.deepEqual(jumpFromTac, { mode: 'global', zoom: 5, month: '1942-10' },
       'jumpToBattle from tactical z=12 must cleanly transition to global battle zoom 5');
 
-    // 7. Test theater filter + global search across all 70 battles + autoplay + ArrowRight pause
+    // 7. Test theater filter + author search easter egg + global search across all 70 battles + autoplay + ArrowRight pause
+    await page.locator('#battle-search-input').focus();
+    await page.locator('#battle-search-input').fill('Автор');
+    await page.waitForTimeout(100);
+    const authorUpper = await page.textContent('#battle-search-results');
+    assert.ok(authorUpper.includes('Малахов Никита Андреевич') && authorUpper.includes('10А 2026'),
+      `Expected author card for "Автор", got: ${authorUpper}`);
+    await page.locator('#battle-search-input').fill('автор');
+    await page.waitForTimeout(100);
+    const authorLower = await page.textContent('#battle-search-results');
+    assert.ok(authorLower.includes('Малахов Никита Андреевич') && authorLower.includes('10А 2026'),
+      `Expected author card for "автор", got: ${authorLower}`);
     await page.locator('[data-theater="pacific"]').click();
     await page.waitForTimeout(100);
     await page.locator('#battle-search-input').focus();

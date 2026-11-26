@@ -28,7 +28,9 @@
     paneRelief.style.zIndex = 150;
     paneRelief.style.filter = 'brightness(0.76)';
     map.createPane('paneGraticule').style.zIndex = 180;
-    map.createPane('paneCountries').style.zIndex = 240;
+    var paneCountries = map.createPane('paneCountries');
+    paneCountries.style.zIndex = 240;
+    paneCountries.classList.add('ww2-countries-pane');
     map.createPane('paneOccupation').style.zIndex = 270;
     var paneTacticalZones = map.createPane('paneTacticalZones');
     paneTacticalZones.style.zIndex = 285;
@@ -190,7 +192,7 @@
       onEachFeature: function (feature, layer) {
         var pid = feature.properties.id;
         countryLayersById[pid] = layer;
-        layer.on('mouseover', function () {
+        layer.on('mouseover', function (ev) {
           if (store.state.mode === 'tactical') return;
           layer.setStyle({ weight: 1.8, color: '#f8fafc' });
           var fid = store.getRegionFactionId(pid);
@@ -198,11 +200,12 @@
           layer.bindTooltip(
             '<strong>' + feature.properties.nameRu + '</strong><br><span style="color:#cbd5e1">' + fmeta.shortLabel + '</span>',
             { sticky: true, className: 'ww2-tooltip' }
-          ).openTooltip();
+          ).openTooltip(ev.latlng);
         });
         layer.on('mouseout', function () {
           layer.setStyle(computeCountryStyle(pid));
           layer.closeTooltip();
+          layer.unbindTooltip();
         });
         layer.on('click', function (ev) {
           if (store.state.mode === 'tactical') return;
@@ -236,6 +239,17 @@
         fillColor: fmeta.color,
         fillOpacity: baseOpacity
       };
+    }
+
+    function clearCountryTooltips() {
+      var keys = Object.keys(countryLayersById);
+      for (var i = 0; i < keys.length; i++) {
+        var lyr = countryLayersById[keys[i]];
+        if (lyr.getTooltip && lyr.getTooltip()) {
+          lyr.closeTooltip();
+          lyr.unbindTooltip();
+        }
+      }
     }
 
     function restyleCountries() {
@@ -871,11 +885,18 @@
         return;
       }
 
-      if (reason === 'tacticalSpeed' || reason === 'playTactical' || reason === 'speed' || reason === 'playGlobal' || reason === 'search') {
+      if (reason === 'tacticalSpeed' || reason === 'playTactical' || reason === 'speed' ||
+          reason === 'playGlobal' || reason === 'search' || reason === 'sidebarTab' ||
+          reason === 'tacticalLoading' || reason === 'tacticalLoadError') {
         return;
       }
 
+      if (mapEl) {
+        mapEl.classList.toggle('is-tactical-mode', store.state.mode === 'tactical');
+      }
+
       if (store.state.mode === 'tactical') {
+        clearCountryTooltips();
         var tac = store.getActiveTactical();
         var phase = store.getCurrentTacticalPhase();
         var prevPhase = store.getPreviousTacticalPhase();
@@ -940,6 +961,9 @@
         prevMode = 'global';
         prevTacticalId = null;
         prevTacticalViewKey = null;
+        if (reason === 'month') {
+          clearCountryTooltips();
+        }
         restyleCountries();
         restyleRivers();
         renderOccupationZones();

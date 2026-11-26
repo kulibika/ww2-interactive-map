@@ -5,6 +5,8 @@
     var factionMeta = (deps && deps.FACTION_META) || (root.WW2_TIMELINE && root.WW2_TIMELINE.FACTION_META) || {};
     var battles = (deps && deps.BATTLES) || (root.WW2_BATTLES && root.WW2_BATTLES.BATTLES) || [];
     var tacticalMap = (deps && deps.TACTICAL_BATTLES) || (root.WW2_TACTICAL && root.WW2_TACTICAL.TACTICAL_BATTLES) || {};
+    var tacticalLoader = (deps && deps.loadTacticalBattle) || (root.WW2_TACTICAL && root.WW2_TACTICAL.loadTacticalBattle) || null;
+    var openTacticalSeq = 0;
 
     var monthToIndex = {};
     for (var i = 0; i < months.length; i++) {
@@ -13,6 +15,7 @@
 
     var state = {
       mode: 'global', // 'global' | 'tactical'
+      sidebarTab: 'overview', // 'overview' | 'balance'
       monthIndex: 0,
       isPlayingGlobal: false,
       playSpeedMs: 950,
@@ -21,6 +24,7 @@
       selectedBattleId: null,
       selectedRegionId: null,
       activeTacticalId: null,
+      loadingTacticalId: null,
       tacticalPhaseIndex: 0,
       isPlayingTactical: false,
       tacticalPlaySpeedMs: 6000,
@@ -178,6 +182,7 @@
     }
 
     function selectBattle(battleId) {
+      state.sidebarTab = 'overview';
       state.selectedBattleId = battleId;
       state.selectedRegionId = null;
       emit('selectBattle');
@@ -186,6 +191,9 @@
     function jumpToBattle(battleId) {
       var b = getBattleById(battleId);
       if (!b) return null;
+      openTacticalSeq++;
+      state.loadingTacticalId = null;
+      state.sidebarTab = 'overview';
       if (state.mode === 'tactical') {
         state.mode = 'global';
         state.activeTacticalId = null;
@@ -208,6 +216,7 @@
     }
 
     function selectRegion(regionId) {
+      state.sidebarTab = 'overview';
       state.selectedRegionId = regionId;
       state.selectedBattleId = null;
       emit('selectRegion');
@@ -219,9 +228,18 @@
       emit('clearSelection');
     }
 
+    function setSidebarTab(tab) {
+      var next = tab === 'balance' ? 'balance' : 'overview';
+      if (state.sidebarTab === next) return;
+      state.sidebarTab = next;
+      emit('sidebarTab');
+    }
+
     function enterTactical(tacticalId) {
       var tac = tacticalMap[tacticalId];
       if (!tac) return false;
+      state.loadingTacticalId = null;
+      state.sidebarTab = 'overview';
       state.isPlayingGlobal = false;
       state.isPlayingTactical = false;
       state.mode = 'tactical';
@@ -248,7 +266,39 @@
       return true;
     }
 
+    function openTactical(tacticalId) {
+      if (!tacticalId) return Promise.resolve(false);
+      if (tacticalMap[tacticalId]) {
+        openTacticalSeq++;
+        return Promise.resolve(enterTactical(tacticalId));
+      }
+      if (typeof tacticalLoader !== 'function') {
+        return Promise.resolve(false);
+      }
+      var seq = ++openTacticalSeq;
+      state.loadingTacticalId = tacticalId;
+      emit('tacticalLoading');
+      return Promise.resolve(tacticalLoader(tacticalId)).then(function (battle) {
+        if (battle && battle.id) {
+          tacticalMap[battle.id] = battle;
+        }
+        if (seq !== openTacticalSeq) {
+          return false;
+        }
+        state.loadingTacticalId = null;
+        return enterTactical(tacticalId);
+      }).catch(function () {
+        if (seq === openTacticalSeq) {
+          state.loadingTacticalId = null;
+          emit('tacticalLoadError');
+        }
+        return false;
+      });
+    }
+
     function exitTactical() {
+      openTacticalSeq++;
+      state.loadingTacticalId = null;
       if (state.mode !== 'tactical') return;
       state.isPlayingTactical = false;
       state.mode = 'global';
@@ -390,7 +440,9 @@
       jumpToBattle: jumpToBattle,
       selectRegion: selectRegion,
       clearSelection: clearSelection,
+      setSidebarTab: setSidebarTab,
       enterTactical: enterTactical,
+      openTactical: openTactical,
       exitTactical: exitTactical,
       setTacticalPhase: setTacticalPhase,
       selectUnit: selectUnit,

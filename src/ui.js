@@ -24,6 +24,14 @@
     china: 'Китайская Республика'
   };
 
+  var DEFAULT_EVENT_CATEGORIES = {
+    alliance: { id: 'alliance', label: 'Союзы и блоки', shortLabel: 'Союзы' },
+    diplomacy: { id: 'diplomacy', label: 'Дипломатия и договоры', shortLabel: 'Дипломатия' },
+    politics: { id: 'politics', label: 'Политика и власть', shortLabel: 'Политика' },
+    economy: { id: 'economy', label: 'Экономика и тыл', shortLabel: 'Экономика и тыл' },
+    society: { id: 'society', label: 'Общество и наука', shortLabel: 'Общество и наука' }
+  };
+
   var TACTICAL_SPEED_PRESETS = [6000, 3500, 9000];
 
   function formatTacticalSpeed(ms) {
@@ -84,6 +92,57 @@
     var worldFeatures = (root.WW2_WORLD_DATA && root.WW2_WORLD_DATA.WORLD_1939 && root.WW2_WORLD_DATA.WORLD_1939.features) || [];
     for (var i = 0; i < worldFeatures.length; i++) {
       worldFeaturesById[worldFeatures[i].properties.id] = worldFeatures[i].properties;
+    }
+    var eventCatMeta = (root.WW2_TIMELINE && root.WW2_TIMELINE.EVENT_CATEGORY_META) || DEFAULT_EVENT_CATEGORIES;
+
+    function renderMonthEventsHTML(events, excludeRegionId) {
+      if (!events || !events.length) return '';
+      var out = '<div class="month-events-list">';
+      for (var ei = 0; ei < events.length; ei++) {
+        var ev = events[ei];
+        var catKey = (ev.category && eventCatMeta[ev.category]) ? ev.category : 'diplomacy';
+        var catInfo = eventCatMeta[catKey] || { shortLabel: 'Событие' };
+        out += '<div class="month-event-card month-event-card--' + esc(catKey) + '" data-event-category="' + esc(catKey) + '">' +
+          '<div class="month-event-meta">' +
+            '<span class="event-cat-pill event-cat-pill--' + esc(catKey) + '">' + esc(catInfo.shortLabel) + '</span>' +
+            (ev.date ? '<span class="month-event-date">' + esc(ev.date) + '</span>' : '') +
+          '</div>' +
+          '<div class="month-event-title">' + esc(ev.title) + '</div>' +
+          '<div class="month-event-detail">' + esc(ev.detail) + '</div>';
+
+        if (Array.isArray(ev.regionIds) && ev.regionIds.length) {
+          var chips = '';
+          for (var ri = 0; ri < ev.regionIds.length; ri++) {
+            var rid = ev.regionIds[ri];
+            if (excludeRegionId && rid === excludeRegionId) continue;
+            var rProps = worldFeaturesById[rid];
+            if (!rProps) continue;
+            chips += '<button type="button" class="event-region-chip" data-select-region="' + esc(rid) + '" title="Показать регион на карте">' +
+              esc(rProps.nameRu) +
+              '</button>';
+          }
+          if (chips) {
+            out += '<div class="month-event-regions">' + chips + '</div>';
+          }
+        }
+        out += '</div>';
+      }
+      out += '</div>';
+      return out;
+    }
+
+    function wireEventRegionChips() {
+      var rChips = elSidebarBody.querySelectorAll('[data-select-region]');
+      for (var rc = 0; rc < rChips.length; rc++) {
+        rChips[rc].addEventListener('click', function () {
+          var rid = this.getAttribute('data-select-region');
+          if (!rid) return;
+          store.selectRegion(rid);
+          if (mapEngine && mapEngine.flyToRegion) {
+            mapEngine.flyToRegion(rid);
+          }
+        });
+      }
     }
 
     // DOM elements
@@ -728,6 +787,15 @@
         if (props) {
           var baseFid = (store.months[0] && store.months[0].factions && store.months[0].factions[store.state.selectedRegionId]) || 'neutral';
           var baseMeta = store.getFactionMeta(baseFid);
+          var regionEvents = [];
+          if (curMonth && Array.isArray(curMonth.events)) {
+            for (var re = 0; re < curMonth.events.length; re++) {
+              var rev = curMonth.events[re];
+              if (Array.isArray(rev.regionIds) && rev.regionIds.indexOf(store.state.selectedRegionId) !== -1) {
+                regionEvents.push(rev);
+              }
+            }
+          }
           var rHtml = '<div class="card-section">' +
             '<div class="card-badges">' +
               '<span class="badge badge--dates">' + esc(curMonth.label) + '</span>' +
@@ -739,9 +807,15 @@
               '<div class="detail-row"><span class="detail-label">Контроль (' + esc(curMonth.label) + '):</span><span class="detail-val">' + esc(fmeta.label) + '</span></div>' +
             '</div>' +
             '<p class="card-summary">' + esc(curMonth.summary) + '</p>' +
+            (regionEvents.length
+              ? '<div class="tac-units-heading">События месяца в регионе (' + regionEvents.length + '):</div>' +
+                renderMonthEventsHTML(regionEvents, store.state.selectedRegionId)
+              : '') +
             '<button type="button" id="btn-back-month-overview" class="btn-ghost-full">← К обзору месяца</button>' +
             '</div>';
           elSidebarBody.innerHTML = rHtml;
+          if (reason === 'selectRegion' || reason === 'month') elSidebarBody.scrollTop = 0;
+          wireEventRegionChips();
           document.getElementById('btn-back-month-overview').addEventListener('click', function () {
             store.clearSelection();
           });
@@ -749,16 +823,23 @@
         }
       }
 
-      // Default Month Overview + Active Battles list
+      // Default Month Overview: Summary + Non-Military Events + Active Battles
       var activeBattles = store.getActiveBattles();
+      var monthEvents = (curMonth && Array.isArray(curMonth.events)) ? curMonth.events : [];
       var mHtml = '<div class="card-section">' +
         '<div class="card-badges">' +
           '<span class="badge badge--dates">' + esc(curMonth.label) + '</span>' +
           '<span class="badge badge--theater">' + esc(curMonth.phaseTag) + '</span>' +
         '</div>' +
-        '<h2 class="card-title">Обстановка на фронтах</h2>' +
-        '<p class="card-summary">' + esc(curMonth.summary) + '</p>' +
-        '<div class="tac-units-heading">Активные сражения (' + activeBattles.length + '):</div>';
+        '<h2 class="card-title">Сводка месяца</h2>' +
+        '<p class="card-summary">' + esc(curMonth.summary) + '</p>';
+
+      if (monthEvents.length) {
+        mHtml += '<div class="tac-units-heading">Политика, союзы и тыл (' + monthEvents.length + '):</div>' +
+          renderMonthEventsHTML(monthEvents, null);
+      }
+
+      mHtml += '<div class="tac-units-heading">Активные сражения (' + activeBattles.length + '):</div>';
 
       if (!activeBattles.length) {
         mHtml += '<div class="empty-note">Нет сражений для выбранного фильтра ТВД в этом месяце.</div>';
@@ -778,6 +859,11 @@
       }
       mHtml += '</div>';
       elSidebarBody.innerHTML = mHtml;
+      if (reason === 'month' || reason === 'clearSelection' || reason === 'exitTactical') {
+        elSidebarBody.scrollTop = 0;
+      }
+
+      wireEventRegionChips();
 
       var bBtns = elSidebarBody.querySelectorAll('[data-select-battle]');
       for (var bIdx = 0; bIdx < bBtns.length; bIdx++) {

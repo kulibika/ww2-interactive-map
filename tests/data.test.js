@@ -120,6 +120,41 @@ test('TIMELINE covers exact 73 months (1939-09..1945-09) and maps all 173 countr
   for (const mo of months) {
     assert.deepEqual(mo.frontlines, [], `global frontlines should be empty at ${mo.month}`);
   }
+
+  // Non-military monthly events must cover all 73 months with valid categories & valid region links
+  const validCategories = new Set(Object.keys(timeline.EVENT_CATEGORY_META || {}));
+  assert.deepEqual([...validCategories].sort(), ['alliance', 'diplomacy', 'economy', 'politics', 'society']);
+  const featureIdSet = new Set(featureIds);
+  let totalEvents = 0;
+  for (const mo of months) {
+    assert.ok(Array.isArray(mo.events) && mo.events.length >= 2, `month ${mo.month} should have >=2 non-military events`);
+    totalEvents += mo.events.length;
+    for (const ev of mo.events) {
+      assert.ok(ev.date && ev.date.length >= 3, `event missing date in ${mo.month}`);
+      assert.ok(validCategories.has(ev.category), `invalid event category ${ev.category} in ${mo.month}`);
+      assert.ok(ev.title && ev.title.length >= 10, `event title too short in ${mo.month}: ${ev.title}`);
+      assert.ok(ev.detail && ev.detail.length >= 25, `event detail too short in ${mo.month}: ${ev.title}`);
+      if (ev.regionIds) {
+        assert.ok(Array.isArray(ev.regionIds), `regionIds must be array in ${mo.month}`);
+        for (const rid of ev.regionIds) {
+          assert.ok(featureIdSet.has(rid), `event in ${mo.month} references unknown regionId ${rid}`);
+        }
+      }
+    }
+  }
+  assert.ok(totalEvents >= 180, `expected >=180 non-military events across 73 months, got ${totalEvents}`);
+
+  // Spot-check key alliance & diplomatic milestones synchronized with map transitions
+  assert.ok(byYm['1940-09'].events.some((e) => e.category === 'alliance' && /Тройственный пакт/i.test(e.title)));
+  assert.ok(byYm['1940-11'].events.some((e) => e.category === 'alliance' && e.regionIds.includes('hungary') && e.regionIds.includes('romania')));
+  assert.ok(byYm['1941-03'].events.some((e) => e.category === 'alliance' && e.regionIds.includes('bulgaria')));
+  assert.ok(byYm['1941-03'].events.some((e) => e.category === 'economy' && /ленд-лиз/i.test(e.title)));
+  assert.ok(byYm['1942-01'].events.some((e) => e.category === 'alliance' && /Объединённых Наций/i.test(e.title)));
+  assert.ok(byYm['1943-11'].events.some((e) => e.category === 'diplomacy' && /Тегеранская/i.test(e.title)));
+  assert.ok(byYm['1944-08'].events.some((e) => e.category === 'alliance' && e.regionIds.includes('romania')));
+  assert.ok(byYm['1944-09'].events.some((e) => e.category === 'alliance' && e.regionIds.includes('finland')));
+  assert.ok(byYm['1945-02'].events.some((e) => e.category === 'alliance' && e.regionIds.includes('turkey')));
+  assert.ok(byYm['1945-06'].events.some((e) => e.category === 'diplomacy' && /Устав/i.test(e.title)));
 });
 
 test('ALWAYS_VISIBLE_CITIES defines capitals and 2 key cities for major powers', () => {

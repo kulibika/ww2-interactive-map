@@ -63,15 +63,41 @@ async function run() {
 
     assert.equal(badRequests.length, 0, `Unexpected local JSON/GeoJSON fetch requests: ${badRequests.join(', ')}`);
 
-    // 1. Verify Sept 1939 initial render & offline relief status/attribution
+    // 1. Verify Sept 1939 initial render, non-military monthly events & offline relief status/attribution
     const initLabel = await page.textContent('#hud-month-label');
     assert.equal(initLabel.trim(), 'Сентябрь 1939');
+    const sep39Events = await page.evaluate(() => ({
+      count: document.querySelectorAll('#sidebar-body .month-event-card').length,
+      text: document.getElementById('sidebar-body').textContent
+    }));
+    assert.ok(sep39Events.count >= 2, `Expected >=2 non-military events in Sept 1939 overview, got ${sep39Events.count}`);
+    assert.ok(sep39Events.text.includes('Политика, союзы и тыл'), 'Monthly overview must show non-military events heading');
     const pathCount = await page.locator('path.leaflet-interactive').count();
     assert.ok(pathCount > 100, `Expected >100 country vector paths offline, got ${pathCount}`);
     const dotClassOffline = await page.locator('#relief-status-dot').getAttribute('class');
     assert.ok(dotClassOffline.includes('is-offline'), 'Relief status dot should show offline in strict offline mode');
     const attrTextOffline = await page.textContent('.leaflet-control-attribution');
     assert.ok(!attrTextOffline.includes('Esri'), 'Offline mode must not display Esri attribution');
+
+    // Verify Nov 1940 alliance events (Hungary/Romania/Slovakia joining Tripartite Pact) and clickable region jump
+    await page.evaluate(() => { window.__WW2_APP__.store.setMonthByStr('1940-11'); });
+    await page.waitForTimeout(150);
+    const nov40Overview = await page.textContent('#sidebar-body');
+    assert.ok(nov40Overview.includes('Тройственному пакту') && nov40Overview.includes('Венгрия'),
+      'Nov 1940 overview must highlight Hungary/Romania/Slovakia joining Tripartite Pact');
+    await page.screenshot({ path: path.join(SHOT_DIR, '01b_global_1940_11_events.png') });
+    await page.locator('#sidebar-body .event-region-chip[data-select-region="hungary"]').click();
+    await page.waitForTimeout(250);
+    const hungaryCardText = await page.textContent('#sidebar-body');
+    assert.ok(hungaryCardText.includes('Венгрия') && hungaryCardText.includes('События месяца в регионе') && hungaryCardText.includes('Тройственному пакту'),
+      'Clicking Hungary event chip must open Hungary region card with matching monthly alliance event');
+    await page.locator('#btn-back-month-overview').click();
+    await page.waitForTimeout(120);
+    await page.evaluate(() => {
+      window.__WW2_APP__.store.setMonthIndex(0);
+      window.__WW2_APP__.mapEngine.map.setView([34, 22], 3, { animate: false });
+    });
+    await page.waitForTimeout(150);
 
     // Verify clicking a country polygon (France North) & Iceland updates localized sidebar across months
     await page.evaluate(() => { window.__WW2_APP__.store.selectRegion('iceland'); });

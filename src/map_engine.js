@@ -965,6 +965,24 @@
       flyToPoint: function (lat, lon, zoom) {
         flyToUnobstructed(lat, lon, zoom || 5, 0.85);
       },
+      flyToRegion: function (regionId) {
+        if (!regionId) return;
+        // Prefer the region's capital coordinates when available so transcontinental powers (USSR, USA) center cleanly
+        for (var ci = 0; ci < citiesData.length; ci++) {
+          if (citiesData[ci].countryId === regionId && citiesData[ci].isCapital) {
+            flyToUnobstructed(citiesData[ci].lat, citiesData[ci].lon, Math.max(map.getZoom(), 4), 0.85);
+            return;
+          }
+        }
+        var layer = countryLayersById[regionId];
+        if (layer && typeof layer.getBounds === 'function') {
+          var b = layer.getBounds();
+          if (b && b.isValid()) {
+            var c = b.getCenter();
+            flyToUnobstructed(c.lat, c.lng, Math.max(map.getZoom(), 4), 0.85);
+          }
+        }
+      },
       setTacticalHoverArrow: function (idx) {
         tacticalEngine.setHoverArrow(idx);
       },

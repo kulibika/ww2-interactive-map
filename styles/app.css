@@ -737,6 +737,116 @@ html, body {
   font-size: 12.5px;
 }
 
+/* Non-military monthly events (alliances, diplomacy, politics, home front, society) */
+.month-events-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.month-event-card {
+  background: rgba(30, 41, 59, 0.56);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-left: 3px solid #60a5fa;
+  border-radius: 8px;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.month-event-card--alliance { border-left-color: #38bdf8; }
+.month-event-card--diplomacy { border-left-color: #a78bfa; }
+.month-event-card--politics { border-left-color: #fbbf24; }
+.month-event-card--economy { border-left-color: #34d399; }
+.month-event-card--society { border-left-color: #fb7185; }
+
+.month-event-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.event-cat-pill {
+  font-size: 9.8px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+}
+.event-cat-pill--alliance {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.42);
+  color: #7dd3fc;
+}
+.event-cat-pill--diplomacy {
+  background: rgba(167, 139, 250, 0.16);
+  border-color: rgba(167, 139, 250, 0.42);
+  color: #ddd6fe;
+}
+.event-cat-pill--politics {
+  background: rgba(251, 191, 36, 0.16);
+  border-color: rgba(251, 191, 36, 0.42);
+  color: #fde68a;
+}
+.event-cat-pill--economy {
+  background: rgba(52, 211, 153, 0.16);
+  border-color: rgba(52, 211, 153, 0.42);
+  color: #a7f3d0;
+}
+.event-cat-pill--society {
+  background: rgba(251, 113, 133, 0.16);
+  border-color: rgba(251, 113, 133, 0.42);
+  color: #fecdd3;
+}
+
+.month-event-date {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.month-event-title {
+  font-size: 12.1px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: #f8fafc;
+}
+
+.month-event-detail {
+  font-size: 11.6px;
+  line-height: 1.4;
+  color: #cbd5e1;
+}
+
+.month-event-regions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+
+.event-region-chip {
+  appearance: none;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #bae6fd;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.event-region-chip:hover {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: #7dd3fc;
+  color: #ffffff;
+}
+
 /* Active battles & tactical unit list */
 .tac-units-heading {
   font-size: 11px;

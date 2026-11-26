@@ -264,6 +264,71 @@ async function run() {
 
     assert.ok(!(await page.locator('#tactical-timeline-bar').evaluate((el) => el.classList.contains('is-hidden'))), 'Tactical timeline bar should be visible');
     assert.ok(await page.locator('#global-timeline-bar').evaluate((el) => el.classList.contains('is-hidden')), 'Global timeline bar should be hidden');
+    assert.ok(await page.locator('#hud-theater-cluster').evaluate((el) => el.classList.contains('is-hidden')), 'Global theater filters should hide in tactical mode');
+    assert.ok(await page.locator('#btn-layer-frontlines').evaluate((el) => el.classList.contains('is-hidden')), 'Global-only Occupation toggle must hide in tactical mode');
+    assert.ok(!(await page.locator('#hud-tactical-key').evaluate((el) => el.classList.contains('is-hidden'))), 'Tactical side key should appear in HUD');
+
+    // Verify tactical frontlines are calm (no fast marching animation), speed defaults to 6s,
+    // territorial control tint + dual frontline bands render, and units/badges stack strictly ABOVE lines/arrows
+    const calmFrontlineCheck = await page.evaluate(() => {
+      const fls = [...document.querySelectorAll('.tac-frontline')];
+      const map = window.__WW2_APP__.mapEngine.map;
+      const paneZ = (name) => {
+        const el = map.getPane(name);
+        return el ? parseInt(getComputedStyle(el).zIndex, 10) : -1;
+      };
+      const firstUnit = document.querySelector('.tac-unit-card');
+      const firstBadge = document.querySelector('.tac-arrow-badge');
+      const firstShaft = document.querySelector('.tac-arrow-shaft');
+      return {
+        oldAnimatedCount: document.querySelectorAll('.ww2-frontline').length,
+        tacticalFrontlineCount: fls.length,
+        dualSideStripes: document.querySelectorAll('.tac-frontline-side').length,
+        zonePolygons: document.querySelectorAll('.tac-zone').length,
+        anyAnimated: fls.some((el) => getComputedStyle(el).animationName !== 'none'),
+        prevFrontlineOnP1: document.querySelectorAll('.tac-prev-frontline').length,
+        speedText: document.getElementById('btn-speed-tactical').textContent.trim(),
+        zZones: paneZ('paneTacticalZones'),
+        zRivers: paneZ('paneRivers'),
+        zGhosts: paneZ('paneTacticalGhosts'),
+        zLines: paneZ('paneTacticalLines'),
+        zHeads: paneZ('paneTacticalHeads'),
+        zLandmarks: paneZ('paneTacticalLandmarks'),
+        zUnits: paneZ('paneTacticalUnits'),
+        zBadges: paneZ('paneTacticalBadges'),
+        unitInUnitsPane: !!(firstUnit && map.getPane('paneTacticalUnits').contains(firstUnit)),
+        badgeInBadgesPane: !!(firstBadge && map.getPane('paneTacticalBadges').contains(firstBadge)),
+        shaftInLinesPane: !!(firstShaft && map.getPane('paneTacticalLines').contains(firstShaft))
+      };
+    });
+    assert.equal(calmFrontlineCheck.oldAnimatedCount, 0, 'Tactical mode must not use fast marching .ww2-frontline animation');
+    assert.ok(calmFrontlineCheck.tacticalFrontlineCount >= 1, 'Stalingrad P1 must render calm .tac-frontline');
+    assert.equal(calmFrontlineCheck.dualSideStripes, 2, 'Stalingrad P1 must render two-sided frontline color stripes');
+    assert.equal(calmFrontlineCheck.zonePolygons, 2, 'Stalingrad P1 must render subtle territorial control shading for both sides');
+    assert.equal(calmFrontlineCheck.anyAnimated, false, 'Tactical frontlines must have animationName=none');
+    assert.equal(calmFrontlineCheck.prevFrontlineOnP1, 0, 'Phase 1 must have no previous frontline ghost');
+    assert.equal(calmFrontlineCheck.speedText, '6 с', 'Default tactical speed must be 6 с');
+    assert.ok(
+      calmFrontlineCheck.zZones < calmFrontlineCheck.zRivers &&
+      calmFrontlineCheck.zRivers < calmFrontlineCheck.zGhosts &&
+      calmFrontlineCheck.zGhosts < calmFrontlineCheck.zLines &&
+      calmFrontlineCheck.zLines < calmFrontlineCheck.zHeads &&
+      calmFrontlineCheck.zHeads < calmFrontlineCheck.zLandmarks &&
+      calmFrontlineCheck.zLandmarks < calmFrontlineCheck.zUnits &&
+      calmFrontlineCheck.zUnits < calmFrontlineCheck.zBadges,
+      `Tactical pane Z-order violated: ${JSON.stringify(calmFrontlineCheck)}`
+    );
+    assert.equal(calmFrontlineCheck.unitInUnitsPane, true, 'Unit cards must live in paneTacticalUnits above SVG lines');
+    assert.equal(calmFrontlineCheck.badgeInBadgesPane, true, 'Arrow badges must live in paneTacticalBadges above SVG lines');
+    assert.equal(calmFrontlineCheck.shaftInLinesPane, true, 'Arrow shafts must live in paneTacticalLines below units and badges');
+
+    // Cycle tactical speed presets: 6 с -> 3.5 с -> 9 с -> 6 с
+    await page.locator('#btn-speed-tactical').click();
+    assert.equal((await page.textContent('#btn-speed-tactical')).trim(), '3.5 с');
+    await page.locator('#btn-speed-tactical').click();
+    assert.equal((await page.textContent('#btn-speed-tactical')).trim(), '9 с');
+    await page.locator('#btn-speed-tactical').click();
+    assert.equal((await page.textContent('#btn-speed-tactical')).trim(), '6 с');
 
     // Verify tactical units & click one
     const unitCountP1 = await page.locator('.tac-unit-card').count();
@@ -274,15 +339,113 @@ async function run() {
     await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(SHOT_DIR, '03_tactical_stalingrad_uranus.png') });
 
-    // Click a tactical unit on the map
-    await page.locator('.tac-unit-card').first().click();
-    await page.waitForTimeout(200);
-    const unitSidebar = await page.textContent('#sidebar-body');
-    assert.ok(unitSidebar.includes('Боевая задача и действия в фазе'), 'Unit card should display mission');
+    // Verify previous frontline ghost renders on Phase 3 and toggles cleanly
+    assert.ok((await page.locator('.tac-prev-frontline').count()) >= 1, 'Phase 3 must display previous phase frontline reference');
+    await page.locator('#btn-toggle-prev-frontline').click();
+    await page.waitForTimeout(100);
+    assert.equal(await page.locator('.tac-prev-frontline').count(), 0, 'Toggling Прошлый рубеж off must hide previous frontline');
+    await page.locator('#btn-toggle-prev-frontline').click();
+    await page.waitForTimeout(100);
+    assert.ok((await page.locator('.tac-prev-frontline').count()) >= 1, 'Toggling Прошлый рубеж back on must restore previous frontline');
 
-    // 4. Test Midway tactical mode (verifies unobstructed antimeridian flyTo zoom & units render cleanly)
+    // Verify side filter dims opponent & restores cleanly
+    await page.locator('[data-tac-side-filter="axis"]').click();
+    await page.waitForTimeout(120);
+    const sideFilterCheck = await page.evaluate(() => ({
+      ussrBadgeDimmed: document.querySelector('.tac-arrow-badge[data-arrow-side="ussr"]').classList.contains('is-dimmed'),
+      axisBadgeDimmed: document.querySelector('.tac-arrow-badge[data-arrow-side="axis"]').classList.contains('is-dimmed'),
+      ussrUnitDimmed: document.querySelector('.tac-unit-card[data-unit-side="ussr"]').classList.contains('is-dimmed'),
+      axisUnitDimmed: document.querySelector('.tac-unit-card[data-unit-side="axis"]').classList.contains('is-dimmed')
+    }));
+    assert.deepEqual(sideFilterCheck, {
+      ussrBadgeDimmed: true,
+      axisBadgeDimmed: false,
+      ussrUnitDimmed: true,
+      axisUnitDimmed: false
+    }, 'Axis side filter must dim USSR badges/units while keeping Axis bright');
+    await page.locator('[data-tac-side-filter="all"]').click();
+    await page.waitForTimeout(100);
+
+    // Verify two-way arrow focus: clicking sidebar arrow #3 highlights map badge + linked Manstein unit, then jumps to unit card
+    await page.locator('.tac-arrow-item[data-arrow-idx="2"]').click();
+    await page.waitForTimeout(150);
+    const arrowLinkCheck = await page.evaluate(() => ({
+      badgeActive: document.querySelector('.tac-arrow-badge[data-arrow-idx="2"]').classList.contains('is-active'),
+      linkedUnit: document.querySelector('.tac-unit-card[data-unit-id="st_manstein_3"]').classList.contains('is-linked'),
+      hasJumpBtn: !!document.querySelector('.tac-arrow-unit-btn[data-open-unit="st_manstein_3"]')
+    }));
+    assert.deepEqual(arrowLinkCheck, { badgeActive: true, linkedUnit: true, hasJumpBtn: true },
+      'Clicking arrow row in sidebar must highlight map badge, link unit card, and show jump button');
+    await page.locator('.tac-arrow-unit-btn[data-open-unit="st_manstein_3"]').click();
+    await page.waitForTimeout(180);
+    const unitSidebar = await page.textContent('#sidebar-body');
+    assert.ok(unitSidebar.includes('Боевая задача и действия в фазе') && unitSidebar.includes('Манштейн'),
+      'Unit card should display mission and linked commander');
+    assert.ok(unitSidebar.includes('Стрелы этого соединения на карте'),
+      'Unit card should list arrows belonging to this unit');
+
+    // Regression: clicking an arrow inside unit card and deselecting must NOT leave hover stuck on the map
+    await page.locator('[data-focus-unit-arrow="2"]').hover();
+    await page.waitForTimeout(80);
+    await page.locator('[data-focus-unit-arrow="2"]').click();
+    await page.waitForTimeout(100);
+    await page.mouse.move(10, 10);
+    await page.evaluate(() => window.__WW2_APP__.store.selectArrow(null));
+    await page.waitForTimeout(100);
+    const stuckHoverCheck = await page.evaluate(() => ({
+      badge2Active: document.querySelector('.tac-arrow-badge[data-arrow-idx="2"]').classList.contains('is-active'),
+      badge0Dimmed: document.querySelector('.tac-arrow-badge[data-arrow-idx="0"]').classList.contains('is-dimmed')
+    }));
+    assert.deepEqual(stuckHoverCheck, { badge2Active: false, badge0Dimmed: false },
+      'Clicking unit-card arrow and deselecting must clear transient hover cleanly');
+
+    // Regression: clicking map arrow badge while sidebar is scrolled down must scroll arrow breakdown row into view
+    await page.evaluate(() => { document.getElementById('sidebar-body').scrollTop = 9999; });
+    await page.waitForTimeout(80);
+    await page.locator('.tac-arrow-badge[data-arrow-idx="0"]').click();
+    await page.waitForTimeout(150);
+    const scrollIntoViewCheck = await page.evaluate(() => {
+      const sbR = document.getElementById('sidebar-body').getBoundingClientRect();
+      const rowR = document.querySelector('.tac-arrow-item[data-arrow-idx="0"]').getBoundingClientRect();
+      return rowR.top >= sbR.top - 2 && rowR.bottom <= sbR.bottom + 2;
+    });
+    assert.equal(scrollIntoViewCheck, true, 'Clicking map arrow badge must scroll selected arrow row into sidebar view');
+    await page.locator('.tac-arrow-badge[data-arrow-idx="0"]').click(); // deselect
+    await page.waitForTimeout(80);
+
+    // Verify bidirectional unit hover: hovering a sidebar unit highlights its arrows on map
+    await page.locator('.tac-unit-list-btn[data-select-unit="st_5ta_3"]').hover();
+    await page.waitForTimeout(100);
+    const unitHoverArrowHot = await page.evaluate(() =>
+      document.querySelector('.tac-arrow-badge[data-arrow-idx="0"]').classList.contains('is-active')
+    );
+    assert.equal(unitHoverArrowHot, true, 'Hovering a unit in sidebar must highlight its arrows on the map');
+    await page.mouse.move(10, 10);
+    await page.waitForTimeout(80);
+
+    // Verify dynamic tactical legend switches to battle-specific sides and renders action mini-icons
+    await page.locator('#btn-toggle-legend').click();
+    await page.waitForTimeout(100);
+    const tacLegendCheck = await page.evaluate(() => ({
+      text: document.getElementById('legend-popover').textContent,
+      miniIconCount: document.querySelectorAll('#legend-popover .legend-mini-icon svg').length
+    }));
+    assert.ok(tacLegendCheck.text.includes('Обозначения тактической карты') && tacLegendCheck.text.includes('Предыдущий рубеж'),
+      'Legend popover must switch to tactical legend in tactical mode');
+    assert.ok(tacLegendCheck.miniIconCount >= 4, 'Tactical legend must display actual mini-icons for air/amphibious/airborne/retreat');
+    await page.locator('#btn-toggle-legend').click();
+
+    // 4. Test Midway tactical mode (verifies unobstructed antimeridian flyTo zoom, US/Japan key, non-red contested dot & units)
     await page.locator('[data-jump-tac="midway"]').click();
     await page.waitForTimeout(1400);
+    const midwayKeyText = await page.textContent('#hud-tactical-key');
+    assert.ok(midwayKeyText.includes('США') && midwayKeyText.includes('Япония'),
+      'Midway HUD key must show battle-specific США and Япония filters');
+    const midwayContestedDotBg = await page.locator('[data-tac-phase="1"] .tac-step-dot').evaluate((el) => el.style.background);
+    assert.ok(midwayContestedDotBg.includes('56, 189, 248') || midwayContestedDotBg.includes('#38bdf8'),
+      `Midway Phase 2 contested dot must use US blue (#38bdf8), not Soviet red, got: ${midwayContestedDotBg}`);
+    assert.ok(!midwayContestedDotBg.includes('239, 68, 68') && !midwayContestedDotBg.includes('#ef4444'),
+      `Midway Phase 2 contested dot must not contain USSR red, got: ${midwayContestedDotBg}`);
     const midwayProj = await page.evaluate(() => {
       const m = window.__WW2_APP__.mapEngine.map;
       const sb = document.getElementById('sidebar-panel').getBoundingClientRect();
@@ -293,9 +456,15 @@ async function run() {
       `Midway center must project into unobstructed map area, got x=${midwayProj.x} vs sbLeft=${midwayProj.sbLeft}`);
     const midwayUnits = await page.locator('.tac-unit-card').count();
     assert.ok(midwayUnits >= 4, `Expected >=4 units in Midway Phase 1, got ${midwayUnits}`);
+    const midwayZoneCheck = await page.evaluate(() => ({
+      zones: document.querySelectorAll('.tac-zone').length,
+      dualStripes: document.querySelectorAll('.tac-frontline-side').length
+    }));
+    assert.deepEqual(midwayZoneCheck, { zones: 0, dualStripes: 2 },
+      'Midway naval battle must render two-sided naval line without land-occupation ocean shading');
     await page.screenshot({ path: path.join(SHOT_DIR, '04_tactical_midway.png') });
 
-    // 5. Verify ALL 6 tactical battles & ALL phases have zero card/caption/landmark overlaps and stay unobstructed
+    // 5. Verify ALL 6 tactical battles & ALL phases have zero card/caption/landmark/arrow-badge overlaps and stay unobstructed
     for (const tid of ['moscow', 'stalingrad', 'kursk', 'midway', 'normandy', 'berlin']) {
       await page.locator(`[data-jump-tac="${tid}"]`).click();
       await page.waitForTimeout(1250);
@@ -316,9 +485,12 @@ async function run() {
           const cards = [...document.querySelectorAll('.tac-unit-card')].map((el) => ({ id: el.getAttribute('data-unit-id'), rect: el.getBoundingClientRect() }));
           const captions = [...document.querySelectorAll('.tac-unit-caption')].map((el) => ({ text: el.textContent, rect: el.getBoundingClientRect() }));
           const landmarks = [...document.querySelectorAll('.tac-landmark-label')].map((el) => ({ text: el.textContent, rect: el.getBoundingClientRect() }));
+          const badges = [...document.querySelectorAll('.tac-arrow-badge')].map((el) => ({ idx: el.getAttribute('data-arrow-idx'), rect: el.getBoundingClientRect() }));
+          const expectedArrows = window.__WW2_APP__.store.getCurrentTacticalPhase().arrows.length;
           const hit = (a, b) => !(a.right < b.left || a.left > b.right || a.bottom < b.top || a.top > b.bottom);
           const clipped = (r) => r.left < 0 || r.top < 0 || r.right > vw || r.bottom > vh;
           const out = [];
+          if (badges.length !== expectedArrows) out.push(`badge-count:${badges.length}!=${expectedArrows}`);
           for (let i = 0; i < cards.length; i++) {
             for (let j = i + 1; j < cards.length; j++) if (hit(cards[i].rect, cards[j].rect)) out.push(`card:${cards[i].id}<->${cards[j].id}`);
             for (let k = 0; k < landmarks.length; k++) if (hit(cards[i].rect, landmarks[k].rect)) out.push(`card-lm:${cards[i].id}<->${landmarks[k].text}`);
@@ -334,6 +506,14 @@ async function run() {
           for (let i = 0; i < landmarks.length; i++) {
             if (hit(landmarks[i].rect, sb) || hit(landmarks[i].rect, topHud) || hit(landmarks[i].rect, botBar) || hit(landmarks[i].rect, zoomCtrl)) out.push(`lm-occluded:${landmarks[i].text}`);
             for (let j = i + 1; j < landmarks.length; j++) if (hit(landmarks[i].rect, landmarks[j].rect)) out.push(`lm:${landmarks[i].text}<->${landmarks[j].text}`);
+          }
+          for (let i = 0; i < badges.length; i++) {
+            for (let j = i + 1; j < badges.length; j++) if (hit(badges[i].rect, badges[j].rect)) out.push(`badge:${badges[i].idx}<->${badges[j].idx}`);
+            for (let k = 0; k < cards.length; k++) if (hit(badges[i].rect, cards[k].rect)) out.push(`badge-card:${badges[i].idx}<->${cards[k].id}`);
+            for (let k = 0; k < captions.length; k++) if (hit(badges[i].rect, captions[k].rect)) out.push(`badge-cap:${badges[i].idx}<->${captions[k].text}`);
+            for (let k = 0; k < landmarks.length; k++) if (hit(badges[i].rect, landmarks[k].rect)) out.push(`badge-lm:${badges[i].idx}<->${landmarks[k].text}`);
+            if (hit(badges[i].rect, sb) || hit(badges[i].rect, topHud) || hit(badges[i].rect, botBar) || hit(badges[i].rect, zoomCtrl)) out.push(`badge-occluded:${badges[i].idx}`);
+            if (clipped(badges[i].rect)) out.push(`badge-clipped:${badges[i].idx}`);
           }
           return out;
         });

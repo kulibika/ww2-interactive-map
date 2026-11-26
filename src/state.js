@@ -23,7 +23,11 @@
       activeTacticalId: null,
       tacticalPhaseIndex: 0,
       isPlayingTactical: false,
+      tacticalPlaySpeedMs: 6000,
+      tacticalSideFilter: 'all',
+      showPrevFrontline: true,
       selectedUnitId: null,
+      selectedArrowIndex: null,
       layers: {
         relief: true,
         frontlines: true,
@@ -111,6 +115,12 @@
       return tac.phases[idx];
     }
 
+    function getPreviousTacticalPhase() {
+      var tac = getActiveTactical();
+      if (!tac || !tac.phases || state.tacticalPhaseIndex <= 0) return null;
+      return tac.phases[state.tacticalPhaseIndex - 1] || null;
+    }
+
     function getSelectedUnit() {
       var phase = getCurrentTacticalPhase();
       if (!phase || !state.selectedUnitId) return null;
@@ -118,6 +128,12 @@
         if (phase.units[i].id === state.selectedUnitId) return phase.units[i];
       }
       return null;
+    }
+
+    function getSelectedArrow() {
+      var phase = getCurrentTacticalPhase();
+      if (!phase || !phase.arrows || state.selectedArrowIndex === null) return null;
+      return phase.arrows[state.selectedArrowIndex] || null;
     }
 
     function setMonthIndex(idx) {
@@ -174,6 +190,8 @@
         state.mode = 'global';
         state.activeTacticalId = null;
         state.selectedUnitId = null;
+        state.selectedArrowIndex = null;
+        state.tacticalSideFilter = 'all';
         state.isPlayingTactical = false;
       }
       state.isPlayingGlobal = false;
@@ -209,7 +227,9 @@
       state.mode = 'tactical';
       state.activeTacticalId = tacticalId;
       state.tacticalPhaseIndex = 0;
+      state.tacticalSideFilter = 'all';
       state.selectedUnitId = null;
+      state.selectedArrowIndex = null;
       state.selectedRegionId = null;
       if (tac.battleId) {
         var b = getBattleById(tac.battleId);
@@ -234,7 +254,9 @@
       state.mode = 'global';
       state.activeTacticalId = null;
       state.tacticalPhaseIndex = 0;
+      state.tacticalSideFilter = 'all';
       state.selectedUnitId = null;
+      state.selectedArrowIndex = null;
       emit('exitTactical');
     }
 
@@ -243,6 +265,7 @@
       if (!tac || !tac.phases.length) return;
       var next = Math.max(0, Math.min(tac.phases.length - 1, idx));
       state.tacticalPhaseIndex = next;
+      state.selectedArrowIndex = null;
       // Preserve unit selection if same id exists in new phase, else clear
       if (state.selectedUnitId) {
         var stillExists = tac.phases[next].units.some(function (u) { return u.id === state.selectedUnitId; });
@@ -253,7 +276,65 @@
 
     function selectUnit(unitId) {
       state.selectedUnitId = unitId;
+      if (unitId) {
+        state.selectedArrowIndex = null;
+        if (state.tacticalSideFilter !== 'all') {
+          var u = getSelectedUnit();
+          if (u && u.side && u.side !== state.tacticalSideFilter) {
+            state.tacticalSideFilter = 'all';
+          }
+        }
+      }
       emit('selectUnit');
+    }
+
+    function selectArrow(idx) {
+      var phase = getCurrentTacticalPhase();
+      if (idx === null || idx === undefined || !phase || !phase.arrows || idx < 0 || idx >= phase.arrows.length) {
+        if (state.selectedArrowIndex === null) return;
+        state.selectedArrowIndex = null;
+        emit('selectArrow');
+        return;
+      }
+      if (state.selectedArrowIndex === idx) {
+        state.selectedArrowIndex = null;
+      } else {
+        state.selectedArrowIndex = idx;
+        state.selectedUnitId = null;
+        var chosenArr = phase.arrows[idx];
+        if (state.tacticalSideFilter !== 'all' && chosenArr && chosenArr.side && chosenArr.side !== state.tacticalSideFilter) {
+          state.tacticalSideFilter = 'all';
+        }
+      }
+      emit('selectArrow');
+    }
+
+    function setTacticalSideFilter(side) {
+      var next = side || 'all';
+      if (state.tacticalSideFilter === next) return;
+      state.tacticalSideFilter = next;
+      if (next !== 'all') {
+        var arr = getSelectedArrow();
+        if (arr && arr.side && arr.side !== next) {
+          state.selectedArrowIndex = null;
+        }
+        var u = getSelectedUnit();
+        if (u && u.side !== next) {
+          state.selectedUnitId = null;
+        }
+      }
+      emit('tacticalFilter');
+    }
+
+    function togglePrevFrontline() {
+      state.showPrevFrontline = !state.showPrevFrontline;
+      emit('tacticalPrevFrontline');
+    }
+
+    function setTacticalPlaySpeed(ms) {
+      var clamped = Math.max(1500, Math.min(15000, Number(ms) || 6000));
+      state.tacticalPlaySpeedMs = clamped;
+      emit('tacticalSpeed');
     }
 
     function toggleLayer(layerKey) {
@@ -297,7 +378,9 @@
       getSelectedBattle: getSelectedBattle,
       getActiveTactical: getActiveTactical,
       getCurrentTacticalPhase: getCurrentTacticalPhase,
+      getPreviousTacticalPhase: getPreviousTacticalPhase,
       getSelectedUnit: getSelectedUnit,
+      getSelectedArrow: getSelectedArrow,
       setMonthIndex: setMonthIndex,
       setMonthByStr: setMonthByStr,
       stepMonth: stepMonth,
@@ -311,6 +394,10 @@
       exitTactical: exitTactical,
       setTacticalPhase: setTacticalPhase,
       selectUnit: selectUnit,
+      selectArrow: selectArrow,
+      setTacticalSideFilter: setTacticalSideFilter,
+      togglePrevFrontline: togglePrevFrontline,
+      setTacticalPlaySpeed: setTacticalPlaySpeed,
       toggleLayer: toggleLayer,
       setPlayingGlobal: setPlayingGlobal,
       setPlayingTactical: setPlayingTactical,

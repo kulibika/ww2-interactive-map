@@ -97,3 +97,76 @@ test('global search ignores theaterFilter, matches commanders, and enterTactical
   store.exitTactical();
   assert.ok(store.getActiveBattles().some((b) => b.id === 'stalingrad_1942'));
 });
+
+test('store manages tactical readability state: prev phase, arrow selection, side filter, prev frontline & speed', () => {
+  const store = makeStore();
+  assert.equal(store.state.tacticalPlaySpeedMs, 6000);
+  assert.equal(store.state.showPrevFrontline, true);
+  assert.equal(store.state.tacticalSideFilter, 'all');
+  assert.equal(store.state.selectedArrowIndex, null);
+
+  assert.equal(store.enterTactical('stalingrad'), true);
+  assert.equal(store.getPreviousTacticalPhase(), null, 'Phase 0 has no previous phase');
+
+  // Advance to Phase 3 (Operation Uranus)
+  store.setTacticalPhase(2);
+  assert.equal(store.getPreviousTacticalPhase().id, 'stal_p2');
+
+  // Arrow selection toggles cleanly and clears unit selection
+  store.selectUnit('st_5ta_3');
+  assert.equal(store.state.selectedUnitId, 'st_5ta_3');
+  store.selectArrow(2); // Axis arrow (Manstein)
+  assert.equal(store.state.selectedArrowIndex, 2);
+  assert.equal(store.getSelectedArrow().side, 'axis');
+  assert.equal(store.state.selectedUnitId, null);
+
+  // Clicking same arrow toggles it off
+  store.selectArrow(2);
+  assert.equal(store.state.selectedArrowIndex, null);
+
+  // Out-of-bounds arrow clears safely
+  store.selectArrow(2);
+  store.selectArrow(99);
+  assert.equal(store.state.selectedArrowIndex, null);
+
+  // Side filter clears incompatible selected arrow/unit
+  store.selectArrow(2); // axis
+  store.setTacticalSideFilter('ussr');
+  assert.equal(store.state.tacticalSideFilter, 'ussr');
+  assert.equal(store.state.selectedArrowIndex, null, 'Switching to ussr filter must clear axis arrow selection');
+
+  // Explicitly selecting an axis arrow while ussr filter is active resets filter to all
+  store.selectArrow(2);
+  assert.equal(store.state.selectedArrowIndex, 2);
+  assert.equal(store.state.tacticalSideFilter, 'all', 'Selecting filtered-out arrow resets side filter');
+
+  // Explicitly selecting an axis unit while ussr filter is active resets filter to all
+  store.setTacticalSideFilter('ussr');
+  store.selectUnit('st_manstein_3');
+  assert.equal(store.state.selectedUnitId, 'st_manstein_3');
+  assert.equal(store.state.tacticalSideFilter, 'all', 'Selecting filtered-out unit resets side filter');
+
+  // Phase change clears arrow selection
+  store.selectArrow(0);
+  store.setTacticalPhase(3);
+  assert.equal(store.state.selectedArrowIndex, null);
+
+  // Previous frontline toggle & speed clamping
+  store.togglePrevFrontline();
+  assert.equal(store.state.showPrevFrontline, false);
+  store.togglePrevFrontline();
+  assert.equal(store.state.showPrevFrontline, true);
+
+  store.setTacticalPlaySpeed(500);
+  assert.equal(store.state.tacticalPlaySpeedMs, 1500);
+  store.setTacticalPlaySpeed(99999);
+  assert.equal(store.state.tacticalPlaySpeedMs, 15000);
+  store.setTacticalPlaySpeed(3500);
+  assert.equal(store.state.tacticalPlaySpeedMs, 3500);
+
+  // Exit resets tactical side filter and arrow selection
+  store.setTacticalSideFilter('axis');
+  store.exitTactical();
+  assert.equal(store.state.tacticalSideFilter, 'all');
+  assert.equal(store.state.selectedArrowIndex, null);
+});

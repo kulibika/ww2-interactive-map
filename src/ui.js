@@ -1,4 +1,5 @@
-// UI Controller: HUD, timeline bars (global 73-month & tactical phases), sidebar cards, battle search & legend
+// UI Controller: HUD, timeline bars (global 73-month & tactical phases), tactical key/filters,
+// two-way arrow breakdown, sidebar cards, battle search & dynamic legend
 (function (root) {
   function esc(str) {
     return String(str == null ? '' : str)
@@ -23,6 +24,13 @@
     china: 'Китайская Республика'
   };
 
+  var TACTICAL_SPEED_PRESETS = [6000, 3500, 9000];
+
+  function formatTacticalSpeed(ms) {
+    var sec = ms / 1000;
+    return (Math.round(sec * 10) % 10 === 0 ? String(Math.round(sec)) : sec.toFixed(1)) + ' с';
+  }
+
   var MILESTONES = [
     { month: '1939-09', text: 'IX.39', major: true },
     { month: '1940-06', text: 'VI.40', major: false },
@@ -36,6 +44,42 @@
   ];
 
   function createUI(store, mapEngine) {
+    var tacMetaMod = root.WW2_TACTICAL_ENGINE || {};
+    var SIDE_STYLES = tacMetaMod.SIDE_STYLES || {
+      ussr: { color: '#ef4444', bright: '#fca5a5', fill: '#991b1b', badgeBg: '#dc2626', badgeBorder: '#fecaca', badgeText: '#ffffff' },
+      allies: { color: '#38bdf8', bright: '#bae6fd', fill: '#1e40af', badgeBg: '#0284c7', badgeBorder: '#bae6fd', badgeText: '#ffffff' },
+      axis: { color: '#f59e0b', bright: '#fde68a', fill: '#92400e', badgeBg: '#d97706', badgeBorder: '#fef08a', badgeText: '#0f172a' }
+    };
+    var UNIT_GLYPHS = tacMetaMod.UNIT_GLYPHS || {};
+    var MINI_KIND_ICONS = tacMetaMod.MINI_KIND_ICONS || {};
+
+    function resolveSideLabel(side, tac, useFull) {
+      if (tacMetaMod.resolveSideLabel) {
+        return tacMetaMod.resolveSideLabel(side, tac, useFull);
+      }
+      if (tac && tac.sides && tac.sides[side]) {
+        return useFull ? (tac.sides[side].label || tac.sides[side].shortLabel) : (tac.sides[side].shortLabel || tac.sides[side].label);
+      }
+      return SIDE_LABELS[side] || side;
+    }
+
+    function resolveArrowMeta(arr, tac) {
+      if (tacMetaMod.resolveArrowMeta) {
+        return tacMetaMod.resolveArrowMeta(arr, tac);
+      }
+      var side = (arr && arr.side) || 'axis';
+      var st = SIDE_STYLES[side] || SIDE_STYLES.axis;
+      return {
+        side: side,
+        kind: (arr && arr.kind) || 'attack',
+        sideLabel: resolveSideLabel(side, tac, false),
+        sideFullLabel: resolveSideLabel(side, tac, true),
+        kindLabel: 'Наступление',
+        style: st,
+        kindMeta: { label: 'Наступление', miniIcon: '' }
+      };
+    }
+
     var worldFeaturesById = {};
     var worldFeatures = (root.WW2_WORLD_DATA && root.WW2_WORLD_DATA.WORLD_1939 && root.WW2_WORLD_DATA.WORLD_1939.features) || [];
     for (var i = 0; i < worldFeatures.length; i++) {
@@ -58,6 +102,7 @@
     var elTacTitle = document.getElementById('tac-bar-title');
     var elTacSteps = document.getElementById('tac-phase-steps');
     var elTacPlayBtn = document.getElementById('btn-play-tactical');
+    var elTacSpeedBtn = document.getElementById('btn-speed-tactical');
     var elTacPrevBtn = document.getElementById('btn-prev-phase');
     var elTacNextBtn = document.getElementById('btn-next-phase');
     var elExitTacBtn = document.getElementById('btn-exit-tactical');
@@ -66,12 +111,15 @@
     var elSidebarBody = document.getElementById('sidebar-body');
     var elSidebarToggle = document.getElementById('btn-toggle-sidebar');
 
+    var elTheaterCluster = document.getElementById('hud-theater-cluster');
+    var elTacticalKey = document.getElementById('hud-tactical-key');
     var elTheaterBtns = document.querySelectorAll('[data-theater]');
     var elLayerRelief = document.getElementById('btn-layer-relief');
     var elLayerFronts = document.getElementById('btn-layer-frontlines');
     var elLayerRivers = document.getElementById('btn-layer-rivers');
     var elLegendBtn = document.getElementById('btn-toggle-legend');
     var elLegendBox = document.getElementById('legend-popover');
+    var elLegendTitle = document.getElementById('legend-title');
     var elLegendItems = document.getElementById('legend-items');
 
     var elSearchInput = document.getElementById('battle-search-input');
@@ -80,6 +128,11 @@
 
     var elAppShell = document.getElementById('app-shell');
     var elHudTop = document.querySelector('.hud-top');
+
+    var lastLegendKey = null;
+    var lastTacStepsKey = null;
+    var lastTacHudKey = null;
+    var resizeOverlayTimer = null;
 
     function updateLayoutInsets() {
       if (!elAppShell || !elHudTop) return;
@@ -96,7 +149,15 @@
       if (elGlobalBar) ro.observe(elGlobalBar);
       if (elTacticalBar) ro.observe(elTacticalBar);
     }
-    window.addEventListener('resize', updateLayoutInsets);
+    window.addEventListener('resize', function () {
+      updateLayoutInsets();
+      if (store.state.mode === 'tactical' && mapEngine.rebuildTacticalOverlays) {
+        if (resizeOverlayTimer) clearTimeout(resizeOverlayTimer);
+        resizeOverlayTimer = setTimeout(function () {
+          mapEngine.rebuildTacticalOverlays();
+        }, 120);
+      }
+    });
 
     if (window.innerWidth <= 720 && elSidebar && !elSidebar.classList.contains('is-collapsed')) {
       elSidebar.classList.add('is-collapsed');
@@ -104,8 +165,61 @@
       elSidebarToggle.textContent = '◀ Сводка';
     }
 
-    // Build legend once
+    // Dynamic Legend: switches cleanly between Global and Tactical modes
     function renderLegend() {
+      var isTac = store.state.mode === 'tactical';
+      var tac = isTac ? store.getActiveTactical() : null;
+      var key = isTac && tac ? ('tac:' + tac.id) : 'global';
+      if (key === lastLegendKey) return;
+      lastLegendKey = key;
+
+      if (isTac && tac) {
+        if (elLegendTitle) elLegendTitle.textContent = 'Обозначения тактической карты';
+        var sidesObj = tac.sides || {
+          ussr: { label: 'СССР (РККА)', shortLabel: 'СССР' },
+          axis: { label: 'Вермахт (Ось)', shortLabel: 'Вермахт' }
+        };
+        var sideKeys = Object.keys(sidesObj);
+        var primarySideSt = SIDE_STYLES[sideKeys[0]] || SIDE_STYLES.ussr;
+        var secondarySideSt = SIDE_STYLES[sideKeys[1]] || SIDE_STYLES.axis;
+        var tHtml = '<div class="legend-section-head">Стороны сражения (единый цвет для войск, стрел и фронта)</div>';
+        for (var s = 0; s < sideKeys.length; s++) {
+          var sk = sideKeys[s];
+          var st = SIDE_STYLES[sk] || SIDE_STYLES.axis;
+          tHtml += '<div class="legend-row">' +
+            '<span class="legend-swatch" style="background:' + st.color + ';border-color:' + st.badgeBorder + '"></span>' +
+            '<span class="legend-label">' + esc(sidesObj[sk].label || sidesObj[sk].shortLabel) + '</span>' +
+            '</div>';
+        }
+        tHtml += '<div class="legend-divider"></div>' +
+          '<div class="legend-section-head">Рубежи, зоны контроля и окружения</div>' +
+          '<div class="legend-row"><span class="legend-line legend-line--frontline" style="background:linear-gradient(180deg, ' + primarySideSt.color + ' 0 38%, #090f1d 38% 45%, #f8fafc 45% 55%, #090f1d 55% 62%, ' + secondarySideSt.color + ' 62% 100%)"></span><span class="legend-label">Двусторонняя линия фронта (цвет края и лёгкая заливка = сторона)</span></div>' +
+          '<div class="legend-row"><span class="legend-line legend-line--prev-frontline"></span><span class="legend-label">Предыдущий рубеж (начало фазы / прошлая фаза)</span></div>' +
+          '<div class="legend-row"><span class="legend-swatch legend-swatch--pocket" style="background:' + secondarySideSt.fill + ';border-color:' + primarySideSt.color + '"></span><span class="legend-label">Котёл / окружение (цвет кольца — кто окружил)</span></div>' +
+          '<div class="legend-divider"></div>' +
+          '<div class="legend-section-head">Тип манёвра (рисунок и значок; цвет = сторона)</div>' +
+          '<div class="legend-row"><span class="legend-line legend-line--attack"></span><span class="legend-label">Наступление / контрудар</span></div>' +
+          '<div class="legend-row"><span class="legend-line legend-line--air"></span><span class="legend-mini-icon">' + (MINI_KIND_ICONS.air_strike || '') + '</span><span class="legend-label">Авиаудар (штрих + самолёт)</span></div>' +
+          '<div class="legend-row"><span class="legend-line legend-line--amphibious"></span><span class="legend-mini-icon">' + (MINI_KIND_ICONS.amphibious || '') + '</span><span class="legend-label">Морской десант (штрих + якорь)</span></div>' +
+          '<div class="legend-row"><span class="legend-line legend-line--airborne"></span><span class="legend-mini-icon">' + (MINI_KIND_ICONS.airborne || '') + '</span><span class="legend-label">Воздушный десант (пунктир + парашют)</span></div>' +
+          '<div class="legend-row"><span class="legend-line legend-line--retreat"></span><span class="legend-mini-icon">' + (MINI_KIND_ICONS.retreat || '') + '</span><span class="legend-label">Отход / перегруппировка</span></div>' +
+          '<div class="legend-row"><span class="legend-badge-sample" style="background:' + primarySideSt.badgeBg + ';border-color:' + primarySideSt.badgeBorder + ';color:' + (primarySideSt.badgeText || '#ffffff') + '">1</span><span class="legend-label">Номер манёвра в сводке фазы (нажмите для фокуса)</span></div>' +
+          '<div class="legend-divider"></div>' +
+          '<div class="legend-section-head">Типы соединений</div>';
+
+        var kindOrder = ['armor', 'infantry', 'naval', 'air', 'airborne'];
+        for (var ki = 0; ki < kindOrder.length; ki++) {
+          var kk = kindOrder[ki];
+          tHtml += '<div class="legend-row">' +
+            '<span class="legend-unit-glyph">' + (UNIT_GLYPHS[kk] || '') + '</span>' +
+            '<span class="legend-label">' + esc(KIND_LABELS[kk]) + '</span>' +
+            '</div>';
+        }
+        elLegendItems.innerHTML = tHtml;
+        return;
+      }
+
+      if (elLegendTitle) elLegendTitle.textContent = 'Условные обозначения';
       var order = ['allies', 'ussr', 'ussr_prewar', 'china', 'axis', 'axis_occupied', 'vichy', 'allies_occupied', 'neutral'];
       var html = '';
       for (var k = 0; k < order.length; k++) {
@@ -177,7 +291,9 @@
         }
       }
 
-      var nextTacKey = (store.state.isPlayingTactical && store.state.mode === 'tactical') ? 'on' : null;
+      var nextTacKey = (store.state.isPlayingTactical && store.state.mode === 'tactical')
+        ? String(store.state.tacticalPlaySpeedMs)
+        : null;
       if (nextTacKey !== tacticalTimerKey) {
         if (tacticalTimer) {
           clearInterval(tacticalTimer);
@@ -192,7 +308,7 @@
             } else {
               store.setTacticalPhase(store.state.tacticalPhaseIndex + 1);
             }
-          }, 2600);
+          }, store.state.tacticalPlaySpeedMs);
         }
       }
     }
@@ -231,7 +347,7 @@
     }
 
     function renderBattleSummaryHTML(b, isInTactical) {
-      var html = '<div class="card-section">';
+      var html = '<div class="card-section' + (isInTactical ? ' card-section--tactical' : '') + '">';
       html += '<div class="card-badges">' +
         '<span class="badge badge--theater">' + esc(b.theaterRu) + '</span>' +
         '<span class="badge badge--dates">' + esc(b.dates) + '</span>' +
@@ -288,16 +404,64 @@
       return html;
     }
 
-    function renderSidebar() {
+    function syncSidebarArrowHover(hoverIdx) {
+      if (!elSidebarBody) return;
+      var rows = elSidebarBody.querySelectorAll('.tac-arrow-item[data-arrow-idx]');
+      for (var i = 0; i < rows.length; i++) {
+        var rIdx = parseInt(rows[i].getAttribute('data-arrow-idx'), 10);
+        rows[i].classList.toggle('is-hovered', hoverIdx !== null && hoverIdx === rIdx);
+      }
+    }
+
+    function syncSidebarUnitHover(unitId) {
+      if (!elSidebarBody) return;
+      var btns = elSidebarBody.querySelectorAll('.tac-unit-list-btn[data-select-unit]');
+      for (var i = 0; i < btns.length; i++) {
+        var uid = btns[i].getAttribute('data-select-unit');
+        btns[i].classList.toggle('is-hovered', !!unitId && uid === unitId);
+      }
+    }
+
+    if (mapEngine && mapEngine.setOnTacticalArrowHover) {
+      mapEngine.setOnTacticalArrowHover(syncSidebarArrowHover);
+    }
+    if (mapEngine && mapEngine.setOnTacticalUnitHover) {
+      mapEngine.setOnTacticalUnitHover(syncSidebarUnitHover);
+    }
+
+    function clearTacticalMapHover() {
+      if (mapEngine && mapEngine.setTacticalHoverArrow) mapEngine.setTacticalHoverArrow(null);
+      if (mapEngine && mapEngine.setTacticalHoverUnit) mapEngine.setTacticalHoverUnit(null);
+    }
+
+    function renderSidebar(reason) {
+      if (reason === 'selectArrow' || reason === 'selectUnit' || reason === 'tacticalFilter' ||
+          reason === 'tacticalPhase' || reason === 'enterTactical' || reason === 'exitTactical') {
+        clearTacticalMapHover();
+      }
+      var preserveScroll = (reason === 'selectArrow' || reason === 'tacticalFilter' || reason === 'tacticalPrevFrontline')
+        ? elSidebarBody.scrollTop
+        : null;
+
       if (store.state.mode === 'tactical') {
         var tac = store.getActiveTactical();
         var phase = store.getCurrentTacticalPhase();
+        var prevPhase = store.getPreviousTacticalPhase();
         var unit = store.getSelectedUnit();
         var battle = store.getSelectedBattle();
 
-        if (unit) {
-          var uSide = SIDE_LABELS[unit.side] || unit.side;
+        if (unit && tac && phase) {
+          var uSide = resolveSideLabel(unit.side, tac, true);
           var uKind = KIND_LABELS[unit.kind] || unit.kind;
+          var unitArrows = [];
+          if (phase.arrows) {
+            for (var ua = 0; ua < phase.arrows.length; ua++) {
+              if (phase.arrows[ua].unitId === unit.id) {
+                unitArrows.push({ idx: ua, arrow: phase.arrows[ua], meta: resolveArrowMeta(phase.arrows[ua], tac) });
+              }
+            }
+          }
+
           var uHtml = '<div class="card-section">' +
             '<div class="card-badges">' +
               '<span class="badge badge--side-' + esc(unit.side) + '">' + esc(uSide) + '</span>' +
@@ -311,37 +475,145 @@
             '<div class="outcome-box">' +
               '<div class="outcome-title">Боевая задача и действия в фазе</div>' +
               '<div class="outcome-text">' + esc(unit.mission) + '</div>' +
-            '</div>' +
-            '<button type="button" id="btn-back-tac-overview" class="btn-ghost-full">← Назад к фазе и соединениям</button>' +
+            '</div>';
+
+          if (unitArrows.length) {
+            uHtml += '<div class="tac-units-heading">Стрелы этого соединения на карте (' + unitArrows.length + '):</div>' +
+              '<div class="tac-arrows-list">';
+            for (var uai = 0; uai < unitArrows.length; uai++) {
+              var item = unitArrows[uai];
+              var km = item.meta.kindMeta || {};
+              uHtml += '<button type="button" class="tac-arrow-item tac-arrow-item--' + esc(item.meta.side) + '" data-focus-unit-arrow="' + item.idx + '">' +
+                '<span class="tac-arrow-num-pill tac-arrow-badge--' + esc(item.meta.side) + (km.miniIcon ? ' has-icon' : '') + '">' +
+                  (km.miniIcon ? '<span class="tac-arrow-badge-icon">' + km.miniIcon + '</span>' : '') +
+                  '<span>' + (item.idx + 1) + '</span>' +
+                '</span>' +
+                '<span class="tac-arrow-body">' +
+                  '<span class="tac-arrow-meta">' +
+                    '<span class="tac-arrow-side tac-arrow-side--' + esc(item.meta.side) + '">' + esc(item.meta.sideLabel) + '</span>' +
+                    '<span class="tac-arrow-kind">' + esc(item.meta.kindLabel) + '</span>' +
+                  '</span>' +
+                  '<span class="tac-arrow-desc">' + esc(item.arrow.label) + '</span>' +
+                '</span>' +
+              '</button>';
+            }
+            uHtml += '</div>';
+          }
+
+          uHtml += '<button type="button" id="btn-back-tac-overview" class="btn-ghost-full">← Назад к фазе и соединениям</button>' +
             '</div>';
           elSidebarBody.innerHTML = uHtml;
+          elSidebarBody.scrollTop = 0;
+
           document.getElementById('btn-back-tac-overview').addEventListener('click', function () {
             store.selectUnit(null);
           });
+          var uaBtns = elSidebarBody.querySelectorAll('[data-focus-unit-arrow]');
+          for (var ub = 0; ub < uaBtns.length; ub++) {
+            uaBtns[ub].addEventListener('mouseenter', function () {
+              mapEngine.setTacticalHoverArrow(parseInt(this.getAttribute('data-focus-unit-arrow'), 10));
+            });
+            uaBtns[ub].addEventListener('mouseleave', function () {
+              mapEngine.setTacticalHoverArrow(null);
+            });
+            uaBtns[ub].addEventListener('click', function () {
+              var aIdx = parseInt(this.getAttribute('data-focus-unit-arrow'), 10);
+              clearTacticalMapHover();
+              store.selectArrow(aIdx);
+            });
+          }
           return;
         }
 
         var tHtml = '<div class="card-section">';
         if (tac && phase) {
+          var initKey = phase.initiative || 'contested';
+          var sideFilter = store.state.tacticalSideFilter || 'all';
+          var selArrowIdx = store.state.selectedArrowIndex;
+
+          var unitsById = {};
+          for (var um = 0; um < phase.units.length; um++) {
+            unitsById[phase.units[um].id] = phase.units[um];
+          }
+
           tHtml += '<div class="card-badges">' +
             '<span class="badge badge--tac">Тактический режим</span>' +
             '<span class="badge badge--dates">' + esc(phase.dateRange) + '</span>' +
+            (phase.initiativeLabel
+              ? '<span class="badge badge--init-' + esc(initKey) + '">' + esc(phase.initiativeLabel) + '</span>'
+              : '') +
             '</div>' +
             '<h2 class="card-title">' + esc(tac.title) + '</h2>' +
-            '<div class="tac-phase-box">' +
+            '<div class="tac-phase-box tac-phase-box--' + esc(initKey) + '">' +
               '<div class="tac-phase-title">' + esc(phase.title) + '</div>' +
               '<p class="tac-phase-summary">' + esc(phase.summary) + '</p>' +
-            '</div>' +
-            '<div class="tac-units-heading">Соединения и флоты на карте (нажмите для деталей):</div>' +
-            '<div class="tac-units-list">';
-          for (var u = 0; u < phase.units.length; u++) {
-            var uu = phase.units[u];
-            tHtml += '<button type="button" class="tac-unit-list-btn tac-unit-list-btn--' + esc(uu.side) + '" data-select-unit="' + esc(uu.id) + '">' +
-              '<span class="tac-list-name">' + esc(uu.name) + '</span>' +
-              '<span class="tac-list-cmd">' + esc(uu.commander) + '</span>' +
-              '</button>';
+              (prevPhase && store.state.showPrevFrontline
+                ? '<div class="tac-prev-hint">Серый пунктир — рубеж начала фазы (' + esc(prevPhase.dateRange) + '); цветная линия и зоны — итог текущей фазы.</div>'
+                : '') +
+            '</div>';
+
+          // Section 1: Numbered operational arrows breakdown synced 1:1 with map badges
+          if (phase.arrows && phase.arrows.length) {
+            tHtml += '<div class="tac-units-heading">Направления ударов и манёвры (' + phase.arrows.length + ') — наведите или нажмите:</div>' +
+              '<div class="tac-arrows-list">';
+            for (var ai = 0; ai < phase.arrows.length; ai++) {
+              var arr = phase.arrows[ai];
+              var am = resolveArrowMeta(arr, tac);
+              var akm = am.kindMeta || {};
+              var isSelArr = selArrowIdx === ai;
+              var isDimArr = sideFilter !== 'all' && am.side !== sideFilter && !isSelArr;
+              var linkedUnit = arr.unitId ? unitsById[arr.unitId] : null;
+
+              tHtml += '<div class="tac-arrow-item tac-arrow-item--' + esc(am.side) +
+                (isSelArr ? ' is-selected' : '') + (isDimArr ? ' is-dimmed' : '') +
+                '" role="button" tabindex="0" data-arrow-idx="' + ai + '" data-arrow-side="' + esc(am.side) + '">' +
+                '<span class="tac-arrow-num-pill tac-arrow-badge--' + esc(am.side) + (akm.miniIcon ? ' has-icon' : '') + '">' +
+                  (akm.miniIcon ? '<span class="tac-arrow-badge-icon">' + akm.miniIcon + '</span>' : '') +
+                  '<span>' + (ai + 1) + '</span>' +
+                '</span>' +
+                '<div class="tac-arrow-body">' +
+                  '<div class="tac-arrow-meta">' +
+                    '<span class="tac-arrow-side tac-arrow-side--' + esc(am.side) + '">' + esc(am.sideLabel) + '</span>' +
+                    '<span class="tac-arrow-kind">' + esc(am.kindLabel) + '</span>' +
+                  '</div>' +
+                  '<div class="tac-arrow-desc">' + esc(arr.label) + '</div>' +
+                  (linkedUnit ? '<div class="tac-arrow-unit-sub">' + esc(linkedUnit.shortName || linkedUnit.name) + '</div>' : '') +
+                  (isSelArr && linkedUnit
+                    ? '<button type="button" class="tac-arrow-unit-btn" data-open-unit="' + esc(linkedUnit.id) + '">Карточка соединения →</button>'
+                    : '') +
+                '</div>' +
+              '</div>';
+            }
+            tHtml += '</div>';
           }
-          tHtml += '</div>';
+
+          // Section 2: Units grouped by side so ownership is unmistakable
+          tHtml += '<div class="tac-units-heading">Соединения и флоты на карте (по сторонам):</div>';
+          var sideOrder = tac.sides ? Object.keys(tac.sides) : ['ussr', 'allies', 'axis'];
+          for (var si = 0; si < sideOrder.length; si++) {
+            var sideKey = sideOrder[si];
+            var sideUnits = [];
+            for (var u = 0; u < phase.units.length; u++) {
+              if (phase.units[u].side === sideKey) sideUnits.push(phase.units[u]);
+            }
+            if (!sideUnits.length) continue;
+            var groupDim = sideFilter !== 'all' && sideFilter !== sideKey;
+            tHtml += '<div class="tac-side-group' + (groupDim ? ' is-dimmed' : '') + '">' +
+              '<div class="tac-side-group-head">' +
+                '<span class="side-dot side-dot--' + esc(sideKey) + '"></span>' +
+                '<span>' + esc(resolveSideLabel(sideKey, tac, true)) + '</span>' +
+                '<span class="tac-side-count">' + sideUnits.length + '</span>' +
+              '</div>' +
+              '<div class="tac-units-list">';
+            for (var su = 0; su < sideUnits.length; su++) {
+              var uu = sideUnits[su];
+              tHtml += '<button type="button" class="tac-unit-list-btn tac-unit-list-btn--' + esc(uu.side) + '" data-select-unit="' + esc(uu.id) + '">' +
+                '<span class="tac-list-name">' + esc(uu.name) + '</span>' +
+                '<span class="tac-list-cmd">' + esc(uu.commander) + '</span>' +
+                '</button>';
+            }
+            tHtml += '</div></div>';
+          }
         }
         tHtml += '</div>';
 
@@ -350,10 +622,73 @@
         }
 
         elSidebarBody.innerHTML = tHtml;
+        if (preserveScroll !== null) {
+          elSidebarBody.scrollTop = preserveScroll;
+        } else if (reason === 'enterTactical' || reason === 'tacticalPhase' || reason === 'selectUnit') {
+          elSidebarBody.scrollTop = 0;
+        }
+        if (reason === 'selectArrow' && store.state.selectedArrowIndex !== null) {
+          var selRow = elSidebarBody.querySelector('.tac-arrow-item.is-selected');
+          if (selRow) {
+            var sbRect = elSidebarBody.getBoundingClientRect();
+            var rowRect = selRow.getBoundingClientRect();
+            if (rowRect.top < sbRect.top + 6) {
+              elSidebarBody.scrollTop += (rowRect.top - sbRect.top) - 10;
+            } else if (rowRect.bottom > sbRect.bottom - 6) {
+              elSidebarBody.scrollTop += (rowRect.bottom - sbRect.bottom) + 10;
+            }
+          }
+        }
+
+        // Wire arrow rows (two-way hover & click selection)
+        var arrRows = elSidebarBody.querySelectorAll('.tac-arrow-item[data-arrow-idx]');
+        for (var ar = 0; ar < arrRows.length; ar++) {
+          arrRows[ar].addEventListener('mouseenter', function () {
+            var idx = parseInt(this.getAttribute('data-arrow-idx'), 10);
+            syncSidebarArrowHover(idx);
+            mapEngine.setTacticalHoverArrow(idx);
+          });
+          arrRows[ar].addEventListener('mouseleave', function () {
+            syncSidebarArrowHover(null);
+            mapEngine.setTacticalHoverArrow(null);
+          });
+          arrRows[ar].addEventListener('click', function () {
+            var idx = parseInt(this.getAttribute('data-arrow-idx'), 10);
+            clearTacticalMapHover();
+            store.selectArrow(idx);
+          });
+          arrRows[ar].addEventListener('keydown', function (ev) {
+            if (ev.key === 'Enter' || ev.key === ' ') {
+              ev.preventDefault();
+              var idx = parseInt(this.getAttribute('data-arrow-idx'), 10);
+              clearTacticalMapHover();
+              store.selectArrow(idx);
+            }
+          });
+        }
+
+        var openUnitBtns = elSidebarBody.querySelectorAll('[data-open-unit]');
+        for (var ou = 0; ou < openUnitBtns.length; ou++) {
+          openUnitBtns[ou].addEventListener('click', function (ev) {
+            ev.stopPropagation();
+            clearTacticalMapHover();
+            store.selectUnit(this.getAttribute('data-open-unit'));
+          });
+        }
 
         var uBtns = elSidebarBody.querySelectorAll('[data-select-unit]');
         for (var k = 0; k < uBtns.length; k++) {
+          uBtns[k].addEventListener('mouseenter', function () {
+            var uid = this.getAttribute('data-select-unit');
+            syncSidebarUnitHover(uid);
+            if (mapEngine.setTacticalHoverUnit) mapEngine.setTacticalHoverUnit(uid);
+          });
+          uBtns[k].addEventListener('mouseleave', function () {
+            syncSidebarUnitHover(null);
+            if (mapEngine.setTacticalHoverUnit) mapEngine.setTacticalHoverUnit(null);
+          });
           uBtns[k].addEventListener('click', function () {
+            clearTacticalMapHover();
             store.selectUnit(this.getAttribute('data-select-unit'));
           });
         }
@@ -457,11 +792,74 @@
       }
     }
 
+    function renderTacticalHudKey(tac) {
+      if (!elTacticalKey || !tac) return;
+      var hudKey = tac.id + '|' + store.state.tacticalSideFilter + '|' +
+        (store.state.showPrevFrontline ? '1' : '0') + '|' +
+        (store.state.tacticalPhaseIndex > 0 ? 'hasPrev' : 'p0');
+      if (hudKey === lastTacHudKey) return;
+      lastTacHudKey = hudKey;
+
+      var sidesObj = tac.sides || {
+        ussr: { label: 'СССР (РККА)', shortLabel: 'СССР' },
+        axis: { label: 'Вермахт (Ось)', shortLabel: 'Вермахт' }
+      };
+      var sideKeys = Object.keys(sidesObj);
+      var activeFilter = store.state.tacticalSideFilter || 'all';
+      var hasPrev = store.state.tacticalPhaseIndex > 0;
+
+      var html = '<span class="tac-key-label">Стороны:</span>' +
+        '<button type="button" class="chip-btn chip-btn--tac-side' + (activeFilter === 'all' ? ' is-active' : '') + '" data-tac-side-filter="all">Все</button>';
+
+      for (var i = 0; i < sideKeys.length; i++) {
+        var sk = sideKeys[i];
+        var shortName = sidesObj[sk].shortLabel || sidesObj[sk].label;
+        var isAct = activeFilter === sk;
+        html += '<button type="button" class="chip-btn chip-btn--tac-side chip-btn--side-' + esc(sk) + (isAct ? ' is-active' : '') + '" data-tac-side-filter="' + esc(sk) + '" title="Показать преимущественно ' + esc(sidesObj[sk].label || shortName) + '">' +
+          '<span class="side-dot side-dot--' + esc(sk) + '"></span>' +
+          esc(shortName) +
+          '</button>';
+      }
+
+      html += '<div class="hud-divider"></div>' +
+        '<button type="button" id="btn-toggle-prev-frontline" class="chip-btn' +
+        (store.state.showPrevFrontline ? ' is-active' : '') +
+        (!hasPrev ? ' is-phase-first' : '') +
+        '" title="' + (hasPrev ? 'Показать/скрыть линию фронта прошлой фазы пунктиром' : 'Предыдущий рубеж отображается начиная с фазы 2') + '">' +
+        'Прошлый рубеж' +
+        '</button>';
+
+      elTacticalKey.innerHTML = html;
+
+      var sideBtns = elTacticalKey.querySelectorAll('[data-tac-side-filter]');
+      for (var b = 0; b < sideBtns.length; b++) {
+        sideBtns[b].addEventListener('click', function () {
+          store.setTacticalSideFilter(this.getAttribute('data-tac-side-filter'));
+        });
+      }
+      var prevBtn = document.getElementById('btn-toggle-prev-frontline');
+      if (prevBtn) {
+        prevBtn.addEventListener('click', function () {
+          store.togglePrevFrontline();
+        });
+      }
+    }
+
     function renderChrome() {
       var curMonth = store.getCurrentMonth();
-      if (curMonth) {
+      var isTac = store.state.mode === 'tactical';
+      var tac = isTac ? store.getActiveTactical() : null;
+      var phase = isTac ? store.getCurrentTacticalPhase() : null;
+
+      if (isTac && tac && phase) {
+        elMonthLabel.textContent = phase.dateRange;
+        elPhaseTag.textContent = phase.initiativeLabel || tac.title;
+      } else if (curMonth) {
         elMonthLabel.textContent = curMonth.label;
         elPhaseTag.textContent = curMonth.phaseTag;
+      }
+
+      if (curMonth) {
         elSlider.value = String(store.state.monthIndex);
         elTickerText.textContent = curMonth.summary;
       }
@@ -476,26 +874,59 @@
         elTheaterBtns[i].classList.toggle('is-active', t === store.state.theaterFilter);
       }
 
-      // Layer buttons
+      // Layer buttons (hide global-only Occupation toggle in tactical mode)
       elLayerRelief.classList.toggle('is-active', store.state.layers.relief);
       elLayerFronts.classList.toggle('is-active', store.state.layers.frontlines);
+      elLayerFronts.classList.toggle('is-hidden', isTac);
       elLayerRivers.classList.toggle('is-active', store.state.layers.rivers);
 
-      // Mode switch between global timeline and tactical phase timeline
-      if (store.state.mode === 'tactical') {
+      // Mode switch between global HUD/timeline and tactical HUD/phase timeline
+      if (isTac && tac) {
+        if (elTheaterCluster) elTheaterCluster.classList.add('is-hidden');
+        if (elTacticalKey) {
+          elTacticalKey.classList.remove('is-hidden');
+          renderTacticalHudKey(tac);
+        }
         elGlobalBar.classList.add('is-hidden');
         elTacticalBar.classList.remove('is-hidden');
-        var tac = store.getActiveTactical();
-        if (tac) {
-          elTacTitle.textContent = tac.title + ' (' + tac.dates + ')';
-          elTacPlayBtn.textContent = store.state.isPlayingTactical ? '⏸ Пауза' : '▶ Автоход';
+
+        elTacTitle.textContent = tac.title + ' (' + tac.dates + ')';
+        elTacPlayBtn.textContent = store.state.isPlayingTactical ? '⏸ Пауза' : '▶ Автоход';
+        elTacPlayBtn.classList.toggle('is-active', store.state.isPlayingTactical);
+        if (elTacSpeedBtn) {
+          var spdLabel = formatTacticalSpeed(store.state.tacticalPlaySpeedMs);
+          elTacSpeedBtn.textContent = spdLabel;
+          elTacSpeedBtn.title = 'Скорость автохода: ' + spdLabel + ' на фазу (нажмите для смены)';
+        }
+        elTacPrevBtn.disabled = store.state.tacticalPhaseIndex <= 0;
+        elTacNextBtn.disabled = store.state.tacticalPhaseIndex >= tac.phases.length - 1;
+
+        var stepsKey = tac.id + '|' + store.state.tacticalPhaseIndex + '|' +
+          (store.state.isPlayingTactical ? '1' : '0') + '|' + store.state.tacticalPlaySpeedMs;
+        if (stepsKey !== lastTacStepsKey) {
+          lastTacStepsKey = stepsKey;
+          var tacSideKeys = tac.sides ? Object.keys(tac.sides) : ['ussr', 'axis'];
+          var cSideA = (SIDE_STYLES[tacSideKeys[0]] || SIDE_STYLES.ussr).color;
+          var cSideB = (SIDE_STYLES[tacSideKeys[1]] || SIDE_STYLES.axis).color;
           var stepsHtml = '';
           for (var p = 0; p < tac.phases.length; p++) {
             var ph = tac.phases[p];
             var isCur = p === store.state.tacticalPhaseIndex;
-            stepsHtml += '<button type="button" class="tac-step-btn' + (isCur ? ' is-active' : '') + '" data-tac-phase="' + p + '">' +
-              '<span class="tac-step-num">Фаза ' + (p + 1) + '</span>' +
+            var isPlayingCur = isCur && store.state.isPlayingTactical;
+            var initKey = ph.initiative || 'contested';
+            var initCls = 'tac-step-dot--' + initKey;
+            var dotStyle = initKey === 'contested'
+              ? ' style="background:linear-gradient(135deg, ' + cSideB + ' 50%, ' + cSideA + ' 50%)"'
+              : '';
+            var stepLabel = ph.shortTitle ? ((p + 1) + '. ' + ph.shortTitle) : ('Фаза ' + (p + 1));
+            stepsHtml += '<button type="button" class="tac-step-btn' + (isCur ? ' is-active' : '') + (isPlayingCur ? ' is-playing' : '') +
+              '" data-tac-phase="' + p + '" style="--tac-step-ms:' + store.state.tacticalPlaySpeedMs + 'ms">' +
+              '<span class="tac-step-head">' +
+                '<span class="tac-step-dot ' + initCls + '"' + dotStyle + '></span>' +
+                '<span class="tac-step-num">' + esc(stepLabel) + '</span>' +
+              '</span>' +
               '<span class="tac-step-date">' + esc(ph.dateRange) + '</span>' +
+              '<span class="tac-step-progress"></span>' +
               '</button>';
           }
           elTacSteps.innerHTML = stepsHtml;
@@ -508,6 +939,10 @@
           }
         }
       } else {
+        if (elTheaterCluster) elTheaterCluster.classList.remove('is-hidden');
+        if (elTacticalKey) elTacticalKey.classList.add('is-hidden');
+        lastTacHudKey = null;
+        lastTacStepsKey = null;
         elTacticalBar.classList.add('is-hidden');
         elGlobalBar.classList.remove('is-hidden');
       }
@@ -517,6 +952,8 @@
         var tid = elTacQuickBtns[q].getAttribute('data-jump-tac');
         elTacQuickBtns[q].classList.toggle('is-active', store.state.activeTacticalId === tid);
       }
+
+      renderLegend();
     }
 
     // Wire DOM event listeners
@@ -564,6 +1001,14 @@
       }
       store.setPlayingTactical(!store.state.isPlayingTactical);
     });
+    if (elTacSpeedBtn) {
+      elTacSpeedBtn.addEventListener('click', function () {
+        var cur = store.state.tacticalPlaySpeedMs;
+        var idx = TACTICAL_SPEED_PRESETS.indexOf(cur);
+        var next = TACTICAL_SPEED_PRESETS[(idx + 1) % TACTICAL_SPEED_PRESETS.length];
+        store.setTacticalPlaySpeed(next);
+      });
+    }
 
     for (var tb = 0; tb < elTheaterBtns.length; tb++) {
       elTheaterBtns[tb].addEventListener('click', function () {
@@ -585,6 +1030,9 @@
       var open = !elSidebar.classList.contains('is-collapsed');
       elSidebarToggle.classList.toggle('is-active', open);
       elSidebarToggle.textContent = open ? 'Скрыть ▸' : '◀ Сводка';
+      if (store.state.mode === 'tactical' && mapEngine.rebuildTacticalOverlays) {
+        mapEngine.rebuildTacticalOverlays();
+      }
     });
 
     elSearchInput.addEventListener('focus', function () {
@@ -633,23 +1081,31 @@
 
     // Subscribe UI & Map to store (render DOM before mapEngine.sync so camera padding reads updated UI bars/sidebar)
     store.subscribe(function (_state, reason) {
-      if (reason === 'selectBattle' || reason === 'jumpToBattle' || reason === 'selectRegion' || reason === 'enterTactical' || reason === 'selectUnit') {
+      var sidebarJustOpened = false;
+      if (reason === 'selectBattle' || reason === 'jumpToBattle' || reason === 'selectRegion' ||
+          reason === 'enterTactical' ||
+          (reason === 'selectUnit' && store.state.selectedUnitId) ||
+          (reason === 'selectArrow' && store.state.selectedArrowIndex !== null)) {
         if (elSidebar.classList.contains('is-collapsed')) {
           elSidebar.classList.remove('is-collapsed');
           elSidebarToggle.classList.add('is-active');
           elSidebarToggle.textContent = 'Скрыть ▸';
+          sidebarJustOpened = true;
         }
       }
       renderChrome();
-      renderSidebar();
+      renderSidebar(reason);
       updateLayoutInsets();
       mapEngine.sync(reason);
+      if (sidebarJustOpened && store.state.mode === 'tactical' && mapEngine.rebuildTacticalOverlays) {
+        mapEngine.rebuildTacticalOverlays();
+      }
       syncPlaybackTimers();
     });
 
     // Initial render
     renderChrome();
-    renderSidebar();
+    renderSidebar('init');
     updateLayoutInsets();
   }
 

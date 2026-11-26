@@ -8,6 +8,7 @@ const citiesData = require('../data/cities.js');
 const timeline = require('../data/timeline_events.js');
 const battlesData = require('../data/battles.js');
 const tacticalData = require('../data/tactical_battles.js');
+const tacticalEngineMod = require('../src/tactical_engine.js');
 
 test('index.html uses local scripts only and contains no fetch() calls', () => {
   const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
@@ -190,30 +191,51 @@ test('BATTLES dataset is complete, spans all theaters & all 73 months, and links
   }
 });
 
-test('TACTICAL_BATTLES have valid phases, units, arrows, frontlines, and continuous antimeridian coords', () => {
+test('TACTICAL_BATTLES have valid phases, sides, units, typed arrows, pockets, frontlines, and continuous antimeridian coords', () => {
   const tacMap = tacticalData.TACTICAL_BATTLES;
   const keys = Object.keys(tacMap);
   assert.deepEqual(keys.sort(), ['berlin', 'kursk', 'midway', 'moscow', 'normandy', 'stalingrad']);
+  const validKinds = new Set(Object.keys(tacticalEngineMod.ARROW_KIND_META));
+  const validInitiatives = new Set(['ussr', 'allies', 'axis', 'contested']);
 
   for (const key of keys) {
     const tac = tacMap[key];
     assert.ok(Array.isArray(tac.center) && tac.center.length === 2);
     assert.ok(tac.zoom >= 5 && tac.zoom <= 11);
+    assert.ok(tac.sides && Object.keys(tac.sides).length === 2, `${key} must define 2 sides`);
+    for (const [sk, sv] of Object.entries(tac.sides)) {
+      assert.ok(['ussr', 'allies', 'axis'].includes(sk), `${key} invalid side key ${sk}`);
+      assert.ok(sv.label && sv.shortLabel, `${key} side ${sk} missing labels`);
+    }
     assert.ok(tac.phases.length >= 4, `${key} should have >=4 phases`);
     for (const ph of tac.phases) {
-      assert.ok(ph.id && ph.title && ph.dateRange && ph.summary);
+      assert.ok(ph.id && ph.title && ph.shortTitle && ph.dateRange && ph.summary);
+      assert.ok(validInitiatives.has(ph.initiative), `${ph.id} invalid initiative ${ph.initiative}`);
+      assert.ok(ph.initiativeLabel, `${ph.id} missing initiativeLabel`);
       assert.ok(ph.units.length >= 3, `${ph.id} should have >=3 clickable units`);
       assert.ok(ph.arrows.length >= 1, `${ph.id} should have operational arrows`);
+      const unitById = new Map();
       for (const u of ph.units) {
         assert.ok(u.id && u.name && u.commander && u.strength && u.mission);
         assert.ok(['ussr', 'allies', 'axis'].includes(u.side));
+        assert.ok(tac.sides[u.side], `${ph.id} unit ${u.id} side ${u.side} not in battle sides`);
         assert.ok(Math.abs(u.lon - tac.center[1]) < 15, `unit ${u.id} lon (${u.lon}) too far from battle center (${tac.center[1]}) — possible antimeridian bug!`);
+        unitById.set(u.id, u);
       }
       for (const arr of ph.arrows) {
         assert.ok(arr.coords.length >= 2);
+        assert.ok(arr.side && tac.sides[arr.side], `${ph.id} arrow "${arr.label}" missing/invalid side`);
+        assert.ok(arr.kind && validKinds.has(arr.kind), `${ph.id} arrow "${arr.label}" invalid kind ${arr.kind}`);
+        assert.ok(arr.unitId && unitById.has(arr.unitId), `${ph.id} arrow "${arr.label}" missing valid unitId`);
+        assert.equal(unitById.get(arr.unitId).side, arr.side, `${ph.id} arrow "${arr.label}" side must match linked unit`);
         for (const pt of arr.coords) {
           assert.ok(Math.abs(pt[1] - tac.center[1]) < 15, `arrow ${arr.label} pt lon (${pt[1]}) too far from center (${tac.center[1]})`);
         }
+      }
+      for (const pk of (ph.pockets || [])) {
+        assert.ok(pk.trappedSide && tac.sides[pk.trappedSide], `${ph.id} pocket "${pk.label}" invalid trappedSide`);
+        assert.ok(pk.encirclerSide && tac.sides[pk.encirclerSide], `${ph.id} pocket "${pk.label}" invalid encirclerSide`);
+        assert.notEqual(pk.trappedSide, pk.encirclerSide, `${ph.id} pocket "${pk.label}" trappedSide and encirclerSide must differ`);
       }
       const lms = (ph.landmarks && ph.landmarks.length) ? ph.landmarks : (tac.landmarks || []);
       for (const lm of lms) {
@@ -222,4 +244,157 @@ test('TACTICAL_BATTLES have valid phases, units, arrows, frontlines, and continu
       }
     }
   }
+});
+
+test('tactical_engine resolves faction-coded arrow styles and separates opposing/parallel curves', () => {
+  const midway = tacticalData.TACTICAL_BATTLES.midway;
+  const p3 = midway.phases[2];
+  const usStrike = tacticalEngineMod.resolveArrowMeta(p3.arrows[0], midway);
+  const jpStrike = tacticalEngineMod.resolveArrowMeta(p3.arrows[2], midway);
+  assert.equal(usStrike.side, 'allies');
+  assert.equal(usStrike.sideLabel, 'США');
+  assert.equal(usStrike.style.color, '#38bdf8');
+  assert.equal(usStrike.kind, 'air_strike');
+  assert.equal(jpStrike.side, 'axis');
+  assert.equal(jpStrike.sideLabel, 'Япония');
+  assert.equal(jpStrike.style.color, '#f59e0b');
+  assert.equal(jpStrike.kind, 'air_strike');
+  assert.notEqual(usStrike.style.color, jpStrike.style.color, 'Opposing air strikes must use distinct faction colors');
+
+  // Midway Phase 3 has 2 parallel US strikes + 1 opposing Japanese strike: all 3 midpoints must separate cleanly WITHOUT crossing
+  const mwCurves = tacticalEngineMod.computePhaseArrowCurves(p3.arrows);
+  assert.equal(mwCurves.length, 3);
+  const mid = (pts) => pts[Math.floor(pts.length / 2)];
+  const d01 = Math.hypot(mid(mwCurves[0])[0] - mid(mwCurves[1])[0], mid(mwCurves[0])[1] - mid(mwCurves[1])[1]);
+  const d02 = Math.hypot(mid(mwCurves[0])[0] - mid(mwCurves[2])[0], mid(mwCurves[0])[1] - mid(mwCurves[2])[1]);
+  const d12 = Math.hypot(mid(mwCurves[1])[0] - mid(mwCurves[2])[0], mid(mwCurves[1])[1] - mid(mwCurves[2])[1]);
+  assert.ok(d01 > 0.15 && d02 > 0.45 && d12 > 0.30, `Midway P3 curves should separate cleanly, got d01=${d01.toFixed(3)}, d02=${d02.toFixed(3)}, d12=${d12.toFixed(3)}`);
+  assert.ok(mid(mwCurves[2])[0] > mid(mwCurves[1])[0] && mid(mwCurves[1])[0] > mid(mwCurves[0])[0],
+    `Midway P3 Hiryu counterstrike (${mid(mwCurves[2])[0].toFixed(3)}) must stay north of US dive-bomber arcs (${mid(mwCurves[1])[0].toFixed(3)}, ${mid(mwCurves[0])[0].toFixed(3)}) without crossing`);
+
+  // Stalingrad Phase 3 opposing arrows (Manstein vs 2nd Guards) must separate perpendicularly much wider than straight lines
+  const stalP3 = tacticalData.TACTICAL_BATTLES.stalingrad.phases[2];
+  const stCurves = tacticalEngineMod.computePhaseArrowCurves(stalP3.arrows);
+  const a2 = stalP3.arrows[2].coords;
+  const a3 = stalP3.arrows[3].coords;
+  const dx = a2[1][1] - a2[0][1];
+  const dy = a2[1][0] - a2[0][0];
+  const segLen = Math.hypot(dx, dy);
+  const nx = dy / segLen;
+  const ny = -dx / segLen;
+  const rawMid = (coords) => [(coords[0][0] + coords[coords.length - 1][0]) / 2, (coords[0][1] + coords[coords.length - 1][1]) / 2];
+  const m2r = rawMid(a2);
+  const m3r = rawMid(a3);
+  const m2c = mid(stCurves[2]);
+  const m3c = mid(stCurves[3]);
+  const perpRaw = Math.abs((m2r[1] - m3r[1]) * nx + (m2r[0] - m3r[0]) * ny);
+  const perpCurved = Math.abs((m2c[1] - m3c[1]) * nx + (m2c[0] - m3c[0]) * ny);
+  assert.ok(perpCurved > perpRaw * 3 && perpCurved > 0.1,
+    `Opposing arrows in Stalingrad P3 must separate perpendicularly (curved ${perpCurved.toFixed(3)} vs straight ${perpRaw.toFixed(3)})`);
+});
+
+test('ALL 24 tactical phases place every unit strictly on its own side of the frontline (or inside its own pocket)', () => {
+  const tacMap = tacticalData.TACTICAL_BATTLES;
+  const {
+    buildSplitTerritoryPolygons,
+    pointInPolygon,
+    polygonSignedArea,
+    distPointToPolylineDeg
+  } = tacticalEngineMod;
+
+  for (const [battleId, tac] of Object.entries(tacMap)) {
+    for (const ph of tac.phases) {
+      let split = null;
+      let primaryFl = null;
+      if (ph.frontlines && ph.frontlines.length) {
+        primaryFl = ph.frontlines[0];
+        assert.ok(primaryFl.leftSide && primaryFl.rightSide, `${battleId}/${ph.id} frontline must declare leftSide and rightSide`);
+        assert.notEqual(primaryFl.leftSide, primaryFl.rightSide, `${battleId}/${ph.id} leftSide and rightSide must differ`);
+        assert.ok(tac.sides[primaryFl.leftSide] && tac.sides[primaryFl.rightSide], `${battleId}/${ph.id} frontline sides must belong to battle`);
+        split = buildSplitTerritoryPolygons(primaryFl.coords, 8, 12);
+        assert.ok(split, `${battleId}/${ph.id} failed to build split polygons`);
+        const leftArea = polygonSignedArea(split.leftPoly);
+        const rightArea = polygonSignedArea(split.rightPoly);
+        assert.ok(leftArea > 0, `${battleId}/${ph.id} leftPoly should be CCW (+area), got ${leftArea}`);
+        assert.ok(rightArea < 0, `${battleId}/${ph.id} rightPoly should be CW (-area), got ${rightArea}`);
+        const boxArea = (split.box.maxLon - split.box.minLon) * (split.box.maxLat - split.box.minLat);
+        const sumArea = Math.abs(leftArea) + Math.abs(rightArea);
+        assert.ok(Math.abs(sumArea - boxArea) / boxArea < 0.01,
+          `${battleId}/${ph.id} split polygons must partition bounding box cleanly (sum=${sumArea.toFixed(2)} vs box=${boxArea.toFixed(2)})`);
+        // Verify neither split polygon self-intersects (catches ray-crossing bowties)
+        const cross = (o, a, b) => (a[1] - o[1]) * (b[0] - o[0]) - (a[0] - o[0]) * (b[1] - o[1]);
+        const segsCross = (p1, p2, p3, p4) => {
+          const d1 = cross(p3, p4, p1);
+          const d2 = cross(p3, p4, p2);
+          const d3 = cross(p1, p2, p3);
+          const d4 = cross(p1, p2, p4);
+          return ((d1 > 1e-9 && d2 < -1e-9) || (d1 < -1e-9 && d2 > 1e-9)) &&
+                 ((d3 > 1e-9 && d4 < -1e-9) || (d3 < -1e-9 && d4 > 1e-9));
+        };
+        for (const [pname, ring] of [['leftPoly', split.leftPoly], ['rightPoly', split.rightPoly]]) {
+          const m = ring.length;
+          for (let i = 0; i < m; i++) {
+            for (let j = i + 2; j < m; j++) {
+              if (i === 0 && j === m - 1) continue;
+              assert.equal(segsCross(ring[i], ring[(i + 1) % m], ring[j], ring[(j + 1) % m]), false,
+                `${battleId}/${ph.id} ${pname} self-intersects between edges ${i} and ${j}`);
+            }
+          }
+        }
+      } else {
+        assert.ok(ph.backgroundSide && tac.sides[ph.backgroundSide], `${battleId}/${ph.id} without open frontline must define valid backgroundSide`);
+      }
+
+      const minClearanceDeg = (ph.zoom || tac.zoom) >= 11 ? 0.005 : ((ph.zoom || tac.zoom) >= 9 ? 0.025 : 0.05);
+
+      for (const u of ph.units) {
+        let pocketHit = null;
+        for (const pk of (ph.pockets || [])) {
+          if (pointInPolygon(u.lat, u.lon, pk.coords)) {
+            pocketHit = pk;
+            break;
+          }
+        }
+        let actualSide = null;
+        if (pocketHit) {
+          actualSide = pocketHit.trappedSide;
+        } else if (ph.backgroundSide) {
+          actualSide = ph.backgroundSide;
+        } else if (split) {
+          if (pointInPolygon(u.lat, u.lon, split.leftPoly)) actualSide = primaryFl.leftSide;
+          else if (pointInPolygon(u.lat, u.lon, split.rightPoly)) actualSide = primaryFl.rightSide;
+        }
+        assert.equal(actualSide, u.side,
+          `${battleId}/${ph.id} unit ${u.id} (${u.name}, side=${u.side}) is geometrically on ${actualSide} side!`);
+
+        if (!pocketHit && primaryFl) {
+          const d = distPointToPolylineDeg(u.lat, u.lon, primaryFl.coords);
+          assert.ok(d >= minClearanceDeg,
+            `${battleId}/${ph.id} unit ${u.id} sits too close to frontline (dist=${d.toFixed(4)}° < ${minClearanceDeg}°)`);
+        }
+      }
+    }
+  }
+
+  // Historical city-side regression assertions for Kursk (Orel salient in P1 & P2 -> liberated in P3; Kharkov/Belgorod in P4)
+  const ku = tacMap.kursk;
+  const sideOfPoint = (ph, lat, lon) => {
+    const fl = ph.frontlines[0];
+    const sp = buildSplitTerritoryPolygons(fl.coords, 8, 12);
+    return pointInPolygon(lat, lon, sp.leftPoly) ? fl.leftSide : fl.rightSide;
+  };
+  // Orel (52.967, 36.069), Kursk (51.737, 36.187), Ponyri (52.313, 36.3), Belgorod (50.595, 36.587), Kharkov (49.993, 36.23)
+  assert.equal(sideOfPoint(ku.phases[0], 52.967, 36.069), 'axis', 'Kursk P1: Orel must be inside German salient');
+  assert.equal(sideOfPoint(ku.phases[0], 51.737, 36.187), 'ussr', 'Kursk P1: Kursk must be USSR');
+  assert.equal(sideOfPoint(ku.phases[0], 52.313, 36.300), 'ussr', 'Kursk P1: Ponyri must be USSR');
+  assert.equal(sideOfPoint(ku.phases[0], 50.595, 36.587), 'axis', 'Kursk P1: Belgorod must be Axis');
+  assert.equal(sideOfPoint(ku.phases[1], 52.967, 36.069), 'axis', 'Kursk P2: Orel must remain inside German salient so P3 ghost matches');
+  assert.equal(sideOfPoint(ku.phases[2], 52.967, 36.069), 'ussr', 'Kursk P3: Orel must be liberated (USSR) by Aug 18');
+  assert.equal(sideOfPoint(ku.phases[3], 50.595, 36.587), 'ussr', 'Kursk P4: Belgorod must be liberated (USSR)');
+  assert.equal(sideOfPoint(ku.phases[3], 49.993, 36.230), 'ussr', 'Kursk P4: Kharkov must be liberated (USSR)');
+
+  // Normandy D-Day P1: Cherbourg still German; P2: Cherbourg Allied
+  const nm = tacMap.normandy;
+  assert.equal(sideOfPoint(nm.phases[0], 49.633, -1.622), 'axis', 'Normandy P1: Cherbourg must remain German on June 6');
+  assert.equal(sideOfPoint(nm.phases[1], 49.633, -1.622), 'allies', 'Normandy P2: Cherbourg must be Allied by July');
 });

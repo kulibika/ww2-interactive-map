@@ -30,9 +30,21 @@
     map.createPane('paneGraticule').style.zIndex = 180;
     map.createPane('paneCountries').style.zIndex = 240;
     map.createPane('paneOccupation').style.zIndex = 270;
+    var paneTacticalZones = map.createPane('paneTacticalZones');
+    paneTacticalZones.style.zIndex = 285;
+    paneTacticalZones.style.pointerEvents = 'none';
     map.createPane('paneRivers').style.zIndex = 310;
     map.createPane('paneCities').style.zIndex = 390;
-    map.createPane('paneTactical').style.zIndex = 420;
+    map.createPane('paneTacticalGhosts').style.zIndex = 410;
+    map.createPane('paneTacticalLines').style.zIndex = 420;
+    var paneTacticalHeads = map.createPane('paneTacticalHeads');
+    paneTacticalHeads.style.zIndex = 430;
+    paneTacticalHeads.style.pointerEvents = 'none';
+    var paneTacticalLandmarks = map.createPane('paneTacticalLandmarks');
+    paneTacticalLandmarks.style.zIndex = 440;
+    paneTacticalLandmarks.style.pointerEvents = 'none';
+    map.createPane('paneTacticalUnits').style.zIndex = 455;
+    map.createPane('paneTacticalBadges').style.zIndex = 465;
     map.createPane('paneBattles').style.zIndex = 470;
 
     var svgGraticule = L.svg({ pane: 'paneGraticule', padding: 0.6 });
@@ -98,6 +110,9 @@
         syncReliefChrome();
         restyleCountries();
         renderOccupationZones();
+        if (store.state.mode === 'tactical') {
+          tacticalEngine.updateVisualState({ reliefOnline: false });
+        }
       }
     });
     reliefLayer.on('tileload', function () {
@@ -107,6 +122,9 @@
         reliefFailed = false;
         restyleCountries();
         renderOccupationZones();
+      }
+      if (store.state.mode === 'tactical') {
+        tacticalEngine.updateVisualState({ reliefOnline: store.state.layers.relief && !reliefFailed });
       }
       syncReliefChrome();
     });
@@ -201,11 +219,20 @@
       var isTac = store.state.mode === 'tactical';
       var isSelected = store.state.selectedRegionId === regionId && !isTac;
       var reliefOn = store.state.layers.relief && !reliefFailed;
-      var baseOpacity = isTac ? (reliefOn ? 0.16 : 0.34) : (reliefOn ? 0.56 : fmeta.fillOpacity);
+      if (isTac) {
+        return {
+          color: 'rgba(148,163,184,0.34)',
+          weight: 0.85,
+          opacity: 0.6,
+          fillColor: '#1a2436',
+          fillOpacity: reliefOn ? 0.14 : 0.62
+        };
+      }
+      var baseOpacity = reliefOn ? 0.56 : fmeta.fillOpacity;
       return {
-        color: isSelected ? '#fbbf24' : (isTac ? 'rgba(203,213,225,0.28)' : fmeta.border),
-        weight: isSelected ? 2.2 : (isTac ? 0.75 : 0.9),
-        opacity: isTac ? 0.45 : 0.75,
+        color: isSelected ? '#fbbf24' : fmeta.border,
+        weight: isSelected ? 2.2 : 0.9,
+        opacity: 0.75,
         fillColor: fmeta.color,
         fillOpacity: baseOpacity
       };
@@ -713,7 +740,7 @@
     var prevTacticalId = null;
     var prevTacticalViewKey = null;
 
-    function getUnobstructedCenterOffsetPx() {
+    function getUnobstructedBox() {
       var size = map.getSize();
       var w = (size && size.x) || window.innerWidth;
       var h = (size && size.y) || window.innerHeight;
@@ -735,9 +762,40 @@
           rightPad = Math.max(16, sbWidth + sbRight + 12);
         }
       }
-      var visCenterX = leftPad + Math.max(0, w - leftPad - rightPad) / 2;
-      var visCenterY = topPad + Math.max(0, h - topPad - botPad) / 2;
-      return L.point(visCenterX - w / 2, visCenterY - h / 2);
+      var availW = Math.max(120, w - leftPad - rightPad);
+      var availH = Math.max(120, h - topPad - botPad);
+      var visCenterX = leftPad + availW / 2;
+      var visCenterY = topPad + availH / 2;
+      return {
+        availW: availW,
+        availH: availH,
+        offset: L.point(visCenterX - w / 2, visCenterY - h / 2)
+      };
+    }
+
+    function getUnobstructedCenterOffsetPx() {
+      return getUnobstructedBox().offset;
+    }
+
+    function computeFittedTacticalZoom(phase, targetCenter, baseZoom) {
+      if (!phase || !phase.units || !phase.units.length) return baseZoom;
+      var box = getUnobstructedBox();
+      var halfW = Math.max(40, box.availW / 2 - 42);
+      var halfH = Math.max(40, box.availH / 2 - 36);
+      var minZoom = Math.max(4, baseZoom - 2);
+      for (var z = baseZoom; z >= minZoom; z--) {
+        var cPt = map.project([targetCenter[0], targetCenter[1]], z);
+        var fits = true;
+        for (var i = 0; i < phase.units.length; i++) {
+          var uPt = map.project([phase.units[i].lat, phase.units[i].lon], z);
+          if (Math.abs(uPt.x - cPt.x) > halfW || Math.abs(uPt.y - cPt.y) > halfH) {
+            fits = false;
+            break;
+          }
+        }
+        if (fits) return z;
+      }
+      return minZoom;
     }
 
     function flyToUnobstructed(lat, lon, zoom, duration) {
@@ -748,10 +806,16 @@
       map.flyTo(compCenter, z, { duration: duration || 0.9, easeLinearity: 0.25 });
     }
 
+    var onTacticalArrowHoverCb = null;
+    var onTacticalUnitHoverCb = null;
+
     map.on('click', function () {
       if (store.state.mode === 'tactical') {
         if (store.state.selectedUnitId) {
           store.selectUnit(null);
+        }
+        if (store.state.selectedArrowIndex !== null) {
+          store.selectArrow(null);
         }
       } else {
         if (store.state.selectedBattleId || store.state.selectedRegionId) {
@@ -766,6 +830,15 @@
       }
     });
 
+    function restyleRivers() {
+      var isTac = store.state.mode === 'tactical';
+      riversLayer.setStyle({
+        color: isTac ? '#60a5fa' : '#5796cf',
+        weight: isTac ? 1.55 : 1.25,
+        opacity: isTac ? 0.8 : 0.72
+      });
+    }
+
     function sync(reason) {
       // Relief layer toggle
       if (reason === 'layer:relief') {
@@ -778,6 +851,9 @@
         syncReliefChrome();
         restyleCountries();
         renderOccupationZones();
+        if (store.state.mode === 'tactical') {
+          tacticalEngine.updateVisualState({ reliefOnline: store.state.layers.relief && !reliefFailed });
+        }
         return;
       }
 
@@ -795,15 +871,31 @@
         return;
       }
 
+      if (reason === 'tacticalSpeed' || reason === 'playTactical' || reason === 'speed' || reason === 'playGlobal' || reason === 'search') {
+        return;
+      }
+
       if (store.state.mode === 'tactical') {
         var tac = store.getActiveTactical();
         var phase = store.getCurrentTacticalPhase();
+        var prevPhase = store.getPreviousTacticalPhase();
+        if (prevMode === 'tactical' && tac && prevTacticalId === tac.id &&
+            (reason === 'selectArrow' || reason === 'selectUnit' || reason === 'tacticalFilter')) {
+          if (tacticalEngine.updateVisualState({
+            sideFilter: store.state.tacticalSideFilter,
+            selectedUnitId: store.state.selectedUnitId,
+            selectedArrowIndex: store.state.selectedArrowIndex
+          })) {
+            return;
+          }
+        }
         if (prevMode !== 'tactical') {
           savedGlobalView = { center: map.getCenter(), zoom: map.getZoom() };
         }
         if (tac) {
           var targetCenter = (phase && phase.center) ? phase.center : tac.center;
-          var targetZoom = (phase && phase.zoom) ? phase.zoom : tac.zoom;
+          var baseZoom = (phase && phase.zoom) ? phase.zoom : tac.zoom;
+          var targetZoom = computeFittedTacticalZoom(phase, targetCenter, baseZoom);
           var viewKey = tac.id + '|' + targetCenter[0] + ',' + targetCenter[1] + '@' + targetZoom;
           if (prevMode !== 'tactical' || prevTacticalId !== tac.id || prevTacticalViewKey !== viewKey) {
             flyToUnobstructed(targetCenter[0], targetCenter[1], targetZoom, prevTacticalId === tac.id ? 0.75 : 1.0);
@@ -813,11 +905,29 @@
         }
         prevMode = 'tactical';
         restyleCountries();
+        restyleRivers();
         occupationGroup.clearLayers();
         citiesGroup.clearLayers();
         battlesGroup.clearLayers();
-        tacticalEngine.render(tac, phase, store.state.selectedUnitId, function (unit) {
-          store.selectUnit(unit.id);
+        tacticalEngine.render(tac, phase, {
+          prevPhase: prevPhase,
+          showPrevFrontline: store.state.showPrevFrontline,
+          reliefOnline: store.state.layers.relief && !reliefFailed,
+          sideFilter: store.state.tacticalSideFilter,
+          selectedUnitId: store.state.selectedUnitId,
+          selectedArrowIndex: store.state.selectedArrowIndex,
+          onUnitClick: function (unit) {
+            store.selectUnit(unit.id);
+          },
+          onUnitHover: function (unitId) {
+            if (onTacticalUnitHoverCb) onTacticalUnitHoverCb(unitId);
+          },
+          onArrowClick: function (idx) {
+            store.selectArrow(idx);
+          },
+          onArrowHover: function (idx) {
+            if (onTacticalArrowHoverCb) onTacticalArrowHoverCb(idx);
+          }
         });
       } else {
         var wasTactical = prevMode === 'tactical';
@@ -831,6 +941,7 @@
         prevTacticalId = null;
         prevTacticalViewKey = null;
         restyleCountries();
+        restyleRivers();
         renderOccupationZones();
         renderBattleMarkers();
         renderCities();
@@ -853,6 +964,23 @@
       sync: sync,
       flyToPoint: function (lat, lon, zoom) {
         flyToUnobstructed(lat, lon, zoom || 5, 0.85);
+      },
+      setTacticalHoverArrow: function (idx) {
+        tacticalEngine.setHoverArrow(idx);
+      },
+      setTacticalHoverUnit: function (unitId) {
+        tacticalEngine.setHoverUnit(unitId);
+      },
+      setOnTacticalArrowHover: function (fn) {
+        onTacticalArrowHoverCb = typeof fn === 'function' ? fn : null;
+      },
+      setOnTacticalUnitHover: function (fn) {
+        onTacticalUnitHoverCb = typeof fn === 'function' ? fn : null;
+      },
+      rebuildTacticalOverlays: function () {
+        if (store.state.mode === 'tactical') {
+          tacticalEngine.rebuildArrowOverlays();
+        }
       },
       isReliefAvailable: function () {
         return !reliefFailed;

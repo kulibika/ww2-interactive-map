@@ -39,7 +39,7 @@
       </div>
 
       <div class="hud-row">
-        <div class="hud-cluster">
+        <div id="hud-theater-cluster" class="hud-cluster">
           <button type="button" class="chip-btn is-active" data-theater="all">Все ТВД</button>
           <button type="button" class="chip-btn" data-theater="eastern">Восточный фронт</button>
           <button type="button" class="chip-btn" data-theater="western">Запад и Атлантика</button>
@@ -48,8 +48,10 @@
           <button type="button" class="chip-btn" data-theater="asia">Азия</button>
         </div>
 
+        <div id="hud-tactical-key" class="hud-cluster hud-tactical-key is-hidden" aria-label="Стороны и обозначения тактического режима"></div>
+
         <div class="hud-cluster">
-          <span style="font-size:11px;color:#fde68a;font-weight:700;">★ Тактика:</span>
+          <span class="tac-jump-label">★ Тактика:</span>
           <button type="button" class="chip-btn chip-btn--tac" data-jump-tac="moscow">Москва</button>
           <button type="button" class="chip-btn chip-btn--tac" data-jump-tac="stalingrad">Сталинград</button>
           <button type="button" class="chip-btn chip-btn--tac" data-jump-tac="kursk">Курск</button>
@@ -62,7 +64,7 @@
 
     <!-- Legend Popover -->
     <aside id="legend-popover" class="legend-popover is-hidden">
-      <div class="legend-title">Условные обозначения</div>
+      <div id="legend-title" class="legend-title">Условные обозначения</div>
       <div id="legend-items"></div>
     </aside>
 
@@ -99,6 +101,7 @@
         <div class="timeline-btn-group">
           <button type="button" id="btn-prev-phase" class="chip-btn">◀ Фаза</button>
           <button type="button" id="btn-play-tactical" class="chip-btn">▶ Автоход</button>
+          <button type="button" id="btn-speed-tactical" class="chip-btn" title="Скорость автохода (сек. на фазу)">6 с</button>
           <button type="button" id="btn-next-phase" class="chip-btn">Фаза ▶</button>
         </div>
       </div>
